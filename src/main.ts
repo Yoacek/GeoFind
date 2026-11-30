@@ -477,13 +477,13 @@ function syncAdvance() {
   feedbackStarted = null;
 
   const wrong = !result.correct;
-  const delay = wrong ? Math.max(wrongAnswerMinimum, settings.autoAdvance ? settings.advanceDelay : 0) : settings.advanceDelay;
+  const delay = wrong ? wrongAnswerMinimum : settings.advanceDelay;
   if (wrong && feedbackElapsed >= wrongAnswerMinimum) {
     const next = panel.querySelector<HTMLButtonElement>('[data-action="next"]');
     if (next) next.disabled = false;
   }
   const paused = quizPaused();
-  if (!paused && feedbackElapsed >= delay && settings.autoAdvance) {
+  if (!paused && feedbackElapsed >= delay && !wrong) {
     advanceQuestion();
     return;
   }
@@ -501,8 +501,7 @@ function syncAdvance() {
   }
   if (paused || feedbackElapsed >= delay) return;
   feedbackStarted = performance.now();
-  const deadline = wrong && feedbackElapsed < wrongAnswerMinimum ? wrongAnswerMinimum : delay;
-  feedbackTimer = window.setTimeout(syncAdvance, Math.ceil(deadline - feedbackElapsed));
+  feedbackTimer = window.setTimeout(syncAdvance, Math.ceil(delay - feedbackElapsed));
 }
 
 function advanceQuestion() {
