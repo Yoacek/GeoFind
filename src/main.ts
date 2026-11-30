@@ -2,7 +2,7 @@ import '@fontsource-variable/bricolage-grotesque';
 import '@fontsource-variable/atkinson-hyperlegible-next';
 import './style.css';
 import { ancestors, inBranch, levels, searchKey, units, unitsById, type Level, type Unit } from './catalog';
-import { Game, type Mode, type Outcome } from './game';
+import { answerCounts, Game, type AnswerCount, type Mode, type Outcome } from './game';
 import { icon } from './icons';
 import { TerrainMap, type MapData } from './map';
 import mapUrl from './data/map.json?url';
@@ -18,6 +18,7 @@ const levelOrder = Object.keys(levels) as Level[];
 const primaryLevel = { province: 'Provincie', subprovince: 'Subprovincie', area: 'Oblast', term: 'Pojem' };
 const dataSource = 'https://geoportal.gov.cz/php/micka/record/basic/F2A91622-4AF9-41E7-B5DE-E4C2A0905C54';
 const settingsKey = 'geofind.settings.v1';
+const answerKeys = [...'abcdefghij'];
 const questionOrders = {
   random: 'Náhodně',
   hard: 'Nejtěžší první',
@@ -35,6 +36,7 @@ interface Settings {
   roundOnly: boolean;
   fadeCompleted: boolean;
   roundOptionsOnly: boolean;
+  answerCount: AnswerCount;
   newQuestionsEachRound: boolean;
   questionOrder: QuestionOrder;
   cityNames: boolean;
@@ -46,7 +48,7 @@ interface Settings {
 function readSettings(): Settings {
   const defaults: Settings = {
     mode: 'find', level: 'term', selectedIds: null, length: 10, attempts: 3,
-    retry: false, roundOnly: false, fadeCompleted: false, roundOptionsOnly: false, newQuestionsEachRound: true, questionOrder: 'random', cityNames: true,
+    retry: false, roundOnly: false, fadeCompleted: false, roundOptionsOnly: false, answerCount: 4, newQuestionsEachRound: true, questionOrder: 'random', cityNames: true,
     autoAdvance: true, advanceDelay: 1500, centerFind: false,
   };
   try {
@@ -63,6 +65,7 @@ function readSettings(): Settings {
       roundOnly: value.roundOnly === true,
       fadeCompleted: value.fadeCompleted === true,
       roundOptionsOnly: value.roundOptionsOnly === true,
+      answerCount: answerCounts.find(count => count === value.answerCount) ?? defaults.answerCount,
       newQuestionsEachRound: value.newQuestionsEachRound !== false,
       questionOrder: Object.hasOwn(questionOrders, value.questionOrder) ? value.questionOrder : defaults.questionOrder,
       cityNames: value.cityNames !== false,
@@ -266,6 +269,9 @@ function renderSetup() {
         ${settings.mode === 'find' ? `<label class="field"><span>Pokusy na otázku</span><span class="select-field"><select id="round-attempts">
           ${[1, 2, 3, 4, 5].map(num => `<option value="${num}" ${num === settings.attempts ? 'selected' : ''}>${num}</option>`).join('')}
         </select>${icon('chevron')}</span></label>` : ''}
+        ${settings.mode === 'identify' ? `<label class="field"><span>Počet možností</span><span class="select-field"><select id="answer-count">
+          ${answerCounts.map(count => `<option value="${count}" ${count === settings.answerCount ? 'selected' : ''}>${count}</option>`).join('')}
+        </select>${icon('chevron')}</span></label>` : ''}
         <label class="check-field"><input type="checkbox" id="round-only" ${settings.roundOnly ? 'checked' : ''} /> Na mapě jen položky z tohoto kola</label>
         ${settings.mode === 'identify' && settings.roundOnly ? `<label class="check-field round-subsetting"><input type="checkbox" id="round-options-only" ${settings.roundOptionsOnly ? 'checked' : ''} /> Také v možnostech odpovědí</label>` : ''}
         ${settings.mode !== 'learn' ? `<label class="check-field"><input type="checkbox" id="fade-completed" ${settings.fadeCompleted ? 'checked' : ''} /> Schovat ty, co již v kole byly</label>` : ''}
@@ -289,7 +295,7 @@ function renderQuiz() {
   const score = (session.isRetry ? session.retries : session.main).filter(answer => answer.correct).length;
   const missed = wrongChoice ? unitsById.get(wrongChoice) : null;
   const prompt = session.mode === 'find' ? 'Kde leží' : 'Jak se jmenuje zvýrazněný tvar?';
-  const feedback = result ? `${icon(result.correct ? 'check' : 'pin')} <span><strong>${result.correct ? 'Správně!' : 'Správná odpověď'}</strong><br>${escape(current.name)}</span>` :
+  const feedback = result ? `${icon(result.correct ? 'check' : 'pin')} <span><strong>${result.correct ? 'Správně!' : 'Správná odpověď'}</strong><br><span class="feedback-name">${escape(current.name)}</span></span>` :
     missed ? `${icon('close')} <span>To je ${escape(missed.name)}. Zkus jiné místo.</span>` :
     session.mode === 'find' ? `${icon('target')} <span>Vyber tvar přímo na mapě.</span>` : '';
   const feedbackType = result?.correct ? 'feedback-correct' : result || missed ? 'feedback-wrong' : '';
@@ -306,12 +312,14 @@ function renderQuiz() {
       const isCorrect = result && id === current.id;
       const isWrong = result && wrongChoice === id && !result.correct;
       return `<button type="button" class="answer ${isCorrect ? 'answer-correct' : ''} ${isWrong ? 'answer-wrong' : ''}" data-action="answer" data-value="${id}" ${result ? 'disabled' : ''}>
-        <span class="answer-key" aria-hidden="true">${String.fromCharCode(65 + index)}</span><span>${escape(unitsById.get(id)!.name)}</span>${isCorrect ? icon('check') : isWrong ? icon('close') : ''}</button>`;
+        <span class="answer-key" aria-hidden="true">${answerKeys[index].toUpperCase()}</span><span class="answer-label">${escape(unitsById.get(id)!.name)}</span>${isCorrect ? icon('check') : isWrong ? icon('close') : ''}</button>`;
     }).join('')}</div>` : ''}
-    <div class="feedback ${feedbackType}" role="status">${feedback}</div>
-    ${!result && session.mode === 'find' ? `<p class="attempts">Zbývá pokusů <strong>${session.attemptsLeft}</strong></p>` : ''}
-    ${result ? `<button type="button" class="button ${result.correct ? 'button-primary' : 'button-wrong-next'} full" data-action="next" ${result.correct ? '' : 'disabled'}>${session.number === session.total ? 'Zobrazit výsledek' : 'Další otázka'}</button>` :
-      `<button type="button" class="button button-quiet reveal" data-action="reveal">${icon('eye')} Ukázat řešení</button>`}
+    <div class="quiz-feedback">
+      <div class="feedback ${feedbackType}" role="status">${feedback}</div>
+      ${!result && session.mode === 'find' ? `<p class="attempts">Zbývá pokusů <strong>${session.attemptsLeft}</strong></p>` : ''}
+      ${result ? `<button type="button" class="button ${result.correct ? 'button-primary' : 'button-wrong-next'} full" data-action="next" ${result.correct ? '' : 'disabled'}>${session.number === session.total ? 'Zobrazit výsledek' : 'Další otázka'}</button>` :
+        `<button type="button" class="button button-quiet reveal" data-action="reveal">${icon('eye')} Ukázat řešení</button>`}
+    </div>
   </div>${result ? `<div class="advance-outline${result.correct ? '' : ' advance-outline-wrong'}" aria-hidden="true" hidden></div>` : ''}`;
 }
 
@@ -422,6 +430,7 @@ function renderMap() {
 function render() {
   workspace.dataset.screen = screen;
   document.body.dataset.screen = screen;
+  panel.classList.toggle('quiz-dense', screen === 'quiz' && (game?.options.length ?? 0) > 4);
   panel.innerHTML = screen === 'setup' ? renderSetup() : screen === 'quiz' ? renderQuiz() : screen === 'learn' ? renderLearn() : renderResults();
   panel.querySelectorAll<HTMLInputElement>('input[data-partial]').forEach(input => { input.indeterminate = true; });
   const details = panel.querySelector<HTMLDetailsElement>('#round-settings');
@@ -571,6 +580,7 @@ async function start() {
   if (!canStartRound(pool)) return;
   game = new Game(settings.mode, itemsAt(settings.level).map(unit => unit.id), pool.map(unit => unit.id), settings.length, settings.attempts, {
     roundOptionsOnly: settings.roundOnly && settings.roundOptionsOnly,
+    answerCount: settings.answerCount,
     usedQuestions: settings.newQuestionsEachRound ? usedQuestions : undefined,
     priority,
   });
@@ -785,6 +795,7 @@ app.addEventListener('change', event => {
     case 'round-length': settings.length = Number(input.value); break;
     case 'question-order': settings.questionOrder = input.value as QuestionOrder; break;
     case 'round-attempts': settings.attempts = Number(input.value); break;
+    case 'answer-count': settings.answerCount = answerCounts.find(count => count === Number(input.value)) ?? settings.answerCount; break;
     case 'round-retry': settings.retry = (input as HTMLInputElement).checked; break;
     case 'round-only': settings.roundOnly = (input as HTMLInputElement).checked; break;
     case 'fade-completed': settings.fadeCompleted = (input as HTMLInputElement).checked; break;
@@ -816,7 +827,7 @@ settingsDialog.addEventListener('close', syncQuizTimers);
 document.addEventListener('visibilitychange', syncQuizTimers);
 document.addEventListener('keydown', event => {
   if (screen !== 'quiz' || quizPaused() || game?.mode !== 'identify' || game.result) return;
-  const index = ['a', 'b', 'c', 'd'].indexOf(event.key.toLowerCase());
+  const index = answerKeys.indexOf(event.key.toLowerCase());
   if (index >= 0 && game.options[index] && !event.altKey && !event.ctrlKey && !event.metaKey) answer(game.options[index]);
 });
 window.setInterval(() => {

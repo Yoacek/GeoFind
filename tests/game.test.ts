@@ -58,10 +58,22 @@ test('visible round IDs follow the question limit and the retry subset', () => {
   assert.deepEqual(game.roundIds, ['c']);
 });
 
+test('identify supports six and ten distinct options and caps them by available choices', () => {
+  const units = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k'];
+  for (const answerCount of [6, 10] as const) {
+    const game = new Game('identify', units, ['a'], 10, 1, { answerCount });
+    assert.equal(new Set(game.options).size, answerCount);
+    assert.ok(game.options.includes('a'));
+  }
+  const small = new Game('identify', units.slice(0, 4), ['a'], 10, 1, { answerCount: 10 });
+  assert.equal(new Set(small.options).size, 4);
+});
+
 test('identify can limit answer options to the questions in each round', () => {
   const game = new Game('identify', ['a', 'b', 'c', 'd'], ['a', 'b', 'c'], 2, 1, {
     random: () => 0,
     roundOptionsOnly: true,
+    answerCount: 10,
   });
   assert.deepEqual([...game.options].sort(), ['b', 'c']);
   game.answer(game.current, 100);

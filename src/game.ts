@@ -1,5 +1,7 @@
 export type Mode = 'find' | 'identify' | 'learn';
 export type QuizMode = Exclude<Mode, 'learn'>;
+export const answerCounts = [4, 6, 10] as const;
+export type AnswerCount = typeof answerCounts[number];
 
 export interface Outcome {
   id: string;
@@ -12,6 +14,7 @@ interface GameOptions {
   roundOptionsOnly?: boolean;
   usedQuestions?: ReadonlySet<string>;
   priority?: (id: string) => number;
+  answerCount?: AnswerCount;
 }
 
 export function shuffle<T>(items: readonly T[], random = Math.random) {
@@ -33,6 +36,7 @@ export class Game {
   private attempts: number;
   private random: () => number;
   private roundOptionsOnly: boolean;
+  private answerCount: AnswerCount;
   private index = 0;
   isRetry = false;
   complete = false;
@@ -46,13 +50,14 @@ export class Game {
     pool: readonly string[],
     limit: number,
     attempts: number,
-    { random = Math.random, roundOptionsOnly = false, usedQuestions, priority }: GameOptions = {},
+    { random = Math.random, roundOptionsOnly = false, usedQuestions, priority, answerCount = 4 }: GameOptions = {},
   ) {
     this.mode = mode;
     this.candidates = candidates;
     this.attempts = attempts;
     this.random = random;
     this.roundOptionsOnly = roundOptionsOnly;
+    this.answerCount = answerCount;
     this.questionPool = new Set(pool);
     const available = [...this.questionPool].filter(id => !usedQuestions?.has(id));
     const ordered = shuffle(available, this.random);
@@ -73,15 +78,16 @@ export class Game {
     this.result = null;
     this.wrongGuesses = new Set();
     if (this.mode !== 'identify') return;
+    const distractors = this.answerCount - 1;
     if (this.roundOptionsOnly) {
       const others = this.questions.filter(id => id !== this.current);
-      this.options = shuffle([this.current, ...shuffle(others, this.random).slice(0, 3)], this.random);
+      this.options = shuffle([this.current, ...shuffle(others, this.random).slice(0, distractors)], this.random);
       return;
     }
     const others = this.candidates.filter(id => id !== this.current);
     const inside = shuffle(others.filter(id => this.questionPool.has(id)), this.random);
     const outside = shuffle(others.filter(id => !this.questionPool.has(id)), this.random);
-    this.options = shuffle([this.current, ...[...inside, ...outside].slice(0, 3)], this.random);
+    this.options = shuffle([this.current, ...[...inside, ...outside].slice(0, distractors)], this.random);
   }
 
   answer(id: string, durationMs: number): Outcome | 'wrong-attempt' | null {
