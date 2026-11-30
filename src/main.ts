@@ -33,6 +33,7 @@ interface Settings {
   attempts: number;
   retry: boolean;
   roundOnly: boolean;
+  fadeCompleted: boolean;
   roundOptionsOnly: boolean;
   newQuestionsEachRound: boolean;
   questionOrder: QuestionOrder;
@@ -45,7 +46,7 @@ interface Settings {
 function readSettings(): Settings {
   const defaults: Settings = {
     mode: 'find', level: 'term', selectedIds: null, length: 10, attempts: 3,
-    retry: false, roundOnly: false, roundOptionsOnly: false, newQuestionsEachRound: true, questionOrder: 'random', cityNames: true,
+    retry: false, roundOnly: false, fadeCompleted: false, roundOptionsOnly: false, newQuestionsEachRound: true, questionOrder: 'random', cityNames: true,
     autoAdvance: true, advanceDelay: 1500, centerFind: false,
   };
   try {
@@ -60,6 +61,7 @@ function readSettings(): Settings {
       attempts: Number.isInteger(value.attempts) && value.attempts >= 1 && value.attempts <= 5 ? value.attempts : defaults.attempts,
       retry: value.retry === true,
       roundOnly: value.roundOnly === true,
+      fadeCompleted: value.fadeCompleted === true,
       roundOptionsOnly: value.roundOptionsOnly === true,
       newQuestionsEachRound: value.newQuestionsEachRound !== false,
       questionOrder: Object.hasOwn(questionOrders, value.questionOrder) ? value.questionOrder : defaults.questionOrder,
@@ -264,6 +266,7 @@ function renderSetup() {
         </select>${icon('chevron')}</span></label>` : ''}
         <label class="check-field"><input type="checkbox" id="round-only" ${settings.roundOnly ? 'checked' : ''} /> Na mapě jen položky z tohoto kola</label>
         ${settings.mode === 'identify' && settings.roundOnly ? `<label class="check-field round-subsetting"><input type="checkbox" id="round-options-only" ${settings.roundOptionsOnly ? 'checked' : ''} /> Také v možnostech odpovědí</label>` : ''}
+        ${settings.mode !== 'learn' ? `<label class="check-field"><input type="checkbox" id="fade-completed" ${settings.fadeCompleted ? 'checked' : ''} /> Schovat ty, co již v kole byly</label>` : ''}
         ${settings.mode !== 'learn' ? `<label class="check-field"><input type="checkbox" id="new-questions" ${settings.newQuestionsEachRound ? 'checked' : ''} /> Každé kolo nové pojmy</label>` : ''}
         ${settings.mode !== 'learn' ? `<label class="field question-order"><span>Pořadí otázek</span><span class="select-field"><select id="question-order">
           ${Object.entries(questionOrders).map(([value, label]) => `<option value="${value}" ${value === settings.questionOrder ? 'selected' : ''}>${label}</option>`).join('')}
@@ -396,7 +399,8 @@ function renderMap() {
   if (quiz) {
     const answer = quiz.result ? quiz.result.correct ? 'correct' : 'wrong' : undefined;
     const candidates = settings.roundOnly ? quiz.roundIds : itemsAt(settings.level, settings.selectedIds).map(unit => unit.id);
-    map?.render({ ids: candidates, view: quiz.mode, active: quiz.mode === 'identify' || quiz.result ? quiz.current : undefined, tried: quiz.wrongGuesses, answer, locked: !!quiz.result });
+    const completed = settings.fadeCompleted ? new Set((quiz.isRetry ? quiz.retries : quiz.main).map(item => item.id)) : undefined;
+    map?.render({ ids: candidates, view: quiz.mode, active: quiz.mode === 'identify' || quiz.result ? quiz.current : undefined, tried: quiz.wrongGuesses, completed, answer, locked: !!quiz.result });
   } else if (screen === 'learn') {
     const candidates = new Set(itemsAt(learnLevel, learnSelection).map(unit => unit.id));
     if (learned) candidates.add(learned);
@@ -773,6 +777,7 @@ app.addEventListener('change', event => {
     case 'round-attempts': settings.attempts = Number(input.value); break;
     case 'round-retry': settings.retry = (input as HTMLInputElement).checked; break;
     case 'round-only': settings.roundOnly = (input as HTMLInputElement).checked; break;
+    case 'fade-completed': settings.fadeCompleted = (input as HTMLInputElement).checked; break;
     case 'round-options-only': settings.roundOptionsOnly = (input as HTMLInputElement).checked; break;
     case 'new-questions': settings.newQuestionsEachRound = (input as HTMLInputElement).checked; break;
     case 'stats-level': statsLevel = input.value as Level | ''; renderStatsRows(); return;

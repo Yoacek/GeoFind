@@ -134,6 +134,7 @@ html, body, #app { width: 100%; height: 100%; overflow: hidden; }
 .map-choice[data-level='province'] .choice-stroke, .map-choice[data-level='subprovince'] .choice-stroke { stroke: #e3f2d5; stroke-width: 2.2; }
 .map-choice[data-level='term'] .choice-fill { fill: color-mix(in srgb, var(--unit-color) 60%, #37473c); }
 .terrain[data-view='identify'] .map-choice:not(.is-active) { opacity: .29; }
+.terrain[data-view] .map-choice.is-completed { opacity: .16; filter: saturate(.35); }
 .map-choice.is-tried .choice-fill { fill: #b3403864; stroke: #422018; }
 .map-choice.is-tried .choice-stroke { stroke: var(--bad); stroke-dasharray: 5 4; }
 .map-choice.is-active .choice-fill { stroke: #102319; stroke-width: 6; fill: color-mix(in srgb, var(--unit-color) 72%, #b2d99c); }

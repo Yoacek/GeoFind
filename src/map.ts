@@ -17,6 +17,7 @@ interface MapState {
   view: 'atlas' | 'find' | 'identify' | 'learn';
   active?: string;
   tried?: ReadonlySet<string>;
+  completed?: ReadonlySet<string>;
   answer?: 'correct' | 'wrong';
   locked?: boolean;
   performance?: ReadonlyMap<string, number>;
@@ -316,6 +317,7 @@ export class TerrainMap {
       else node.style.removeProperty('--performance-color');
       node.classList.toggle('is-active', active);
       node.classList.toggle('is-tried', this.state.tried?.has(id) ?? false);
+      node.classList.toggle('is-completed', !active && (this.state.completed?.has(id) ?? false));
       node.classList.toggle('is-correct', active && this.state.answer === 'correct');
       node.classList.toggle('is-revealed', active && this.state.answer === 'wrong');
       node.classList.toggle('is-interactive', select);
