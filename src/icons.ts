@@ -3,7 +3,7 @@ const paths = {
   target: '<circle cx="12" cy="12" r="6"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/><circle cx="12" cy="12" r="2"/>',
   scan: '<path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3"/><path d="m8 13 2.5 2.5L16 10"/>',
   book: '<path d="M12 5v16M3 18V4a1 1 0 0 1 1-1h3a6 6 0 0 1 5 2.5A6 6 0 0 1 17 3h3a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-3a6 6 0 0 0-5 2 6 6 0 0 0-5-2H4a1 1 0 0 1-1-1Z"/>',
-  stats: '<path d="M4 19V9m5 10V5m6 14v-7m5 7V3"/>',
+  city: '<path d="M3 20h18M5 20V8h7v12m0-8 7-4v12M8.5 12h.01m0 4h.01m7 0h.01"/>',
   settings: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="currentColor"/><circle cx="15" cy="17" r="2" fill="currentColor"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
   play: '<path d="m8 5 12 7-12 7V5Z" fill="currentColor" stroke="none"/>',

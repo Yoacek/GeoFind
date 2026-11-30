@@ -46,6 +46,18 @@ test('identify uses four unique choices even with a one-item branch', () => {
   assert.equal(game.answer('d', 200), null);
 });
 
+test('visible round IDs follow the question limit and the retry subset', () => {
+  const units = ['a', 'b', 'c', 'd'];
+  const game = new Game('find', units, ['a', 'b', 'c'], 2, 1, () => 0);
+  assert.deepEqual(game.roundIds, ['b', 'c']);
+  game.answer('b', 100);
+  game.next();
+  game.reveal(200);
+  game.next();
+  game.startRetry();
+  assert.deepEqual(game.roundIds, ['c']);
+});
+
 test('catalog coverage, colors, and spherical geometry', () => {
   const read = (filename: string) => JSON.parse(readFileSync(new URL(`../src/data/${filename}.json`, import.meta.url), 'utf8'));
   const catalog = read('catalog');

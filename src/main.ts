@@ -26,10 +26,15 @@ interface Settings {
   length: number;
   attempts: number;
   retry: boolean;
+  roundOnly: boolean;
+  cityNames: boolean;
 }
 
 function readSettings(): Settings {
-  const defaults: Settings = { mode: 'find', level: 'term', selectedIds: null, length: 10, attempts: 3, retry: false };
+  const defaults: Settings = {
+    mode: 'find', level: 'term', selectedIds: null, length: 10, attempts: 3,
+    retry: false, roundOnly: false, cityNames: true,
+  };
   try {
     const value = JSON.parse(localStorage.getItem(settingsKey) ?? '{}');
     return {
@@ -41,6 +46,8 @@ function readSettings(): Settings {
       length: [0, 10, 20].includes(value.length) ? value.length : defaults.length,
       attempts: Number.isInteger(value.attempts) && value.attempts >= 1 && value.attempts <= 5 ? value.attempts : defaults.attempts,
       retry: value.retry === true,
+      roundOnly: value.roundOnly === true,
+      cityNames: value.cityNames !== false,
     };
   } catch {
     return defaults;
@@ -73,7 +80,7 @@ app.innerHTML = `
       <h1><button type="button" class="brand" data-action="home" aria-label="GeoFind, geomorfologie Česka, úvodní obrazovka">
         <img src="/geofind.svg" alt="" width="36" height="36" /> <span>GeoFind</span> <span class="subject">Geomorfologie Česka</span>
       </button></h1>
-      <button type="button" class="button button-quiet stats-trigger" data-action="stats">${icon('stats')} Statistiky</button>
+      <button type="button" class="text-button stats-trigger" data-action="stats">Statistiky</button>
     </div>
   </header>
   <main class="main">
@@ -82,10 +89,11 @@ app.innerHTML = `
       <section class="map-card" aria-label="Mapa Česká republika">
         <div class="map-shell">
           <div id="map-canvas"><p class="map-loading" role="status">Načítám mapu…</p></div>
-          <div class="map-tools" aria-label="Přiblížení mapy">
+          <div class="map-tools" role="group" aria-label="Ovládání mapy">
             <button class="map-tool" type="button" data-action="zoom-in" aria-label="Přiblížit" title="Přiblížit">${icon('plus')}</button>
             <button class="map-tool" type="button" data-action="zoom-out" aria-label="Oddálit" title="Oddálit">${icon('minus')}</button>
             <button class="map-tool" type="button" data-action="zoom-reset" aria-label="Zobrazit celé Česko" title="Zobrazit celé Česko">${icon('reset')}</button>
+            <button class="map-tool" type="button" data-action="city-names" aria-label="Názvy měst" title="Názvy měst" aria-pressed="${settings.cityNames}">${icon('city')}</button>
           </div>
           <div class="map-corner"><span class="compass" aria-hidden="true"><i></i>S</span>
             <a href="${dataSource}" target="_blank" rel="noopener" class="attribution">AOPK ČR · CC BY 4.0</a>
@@ -199,6 +207,7 @@ function renderSetup() {
         ${settings.mode === 'find' ? `<label class="field"><span>Pokusy na otázku</span><span class="select-field"><select id="round-attempts">
           ${[1, 2, 3, 4, 5].map(num => `<option value="${num}" ${num === settings.attempts ? 'selected' : ''}>${num}</option>`).join('')}
         </select>${icon('chevron')}</span></label>` : ''}
+        <label class="check-field"><input type="checkbox" id="round-only" ${settings.roundOnly ? 'checked' : ''} /> Na mapě jen položky z tohoto kola</label>
         <label class="check-field"><input type="checkbox" id="round-retry" ${settings.retry ? 'checked' : ''} /> Na konci zopakovat chyby</label>
       </div>
     </details>
@@ -305,7 +314,7 @@ function renderMap() {
   const quiz = screen === 'quiz' && game;
   if (quiz) {
     const answer = quiz.result ? quiz.result.correct ? 'correct' : 'wrong' : undefined;
-    const candidates = itemsAt(settings.level, settings.selectedIds).map(unit => unit.id);
+    const candidates = settings.roundOnly ? quiz.roundIds : itemsAt(settings.level, settings.selectedIds).map(unit => unit.id);
     map?.render({ ids: candidates, view: quiz.mode, active: quiz.mode === 'identify' || quiz.result ? quiz.current : undefined, tried: quiz.wrongGuesses, answer, locked: !!quiz.result });
   } else if (screen === 'learn') {
     const candidates = new Set(itemsAt(learnLevel, learnSelection).map(unit => unit.id));
@@ -491,6 +500,12 @@ app.addEventListener('click', event => {
     case 'zoom-in': map?.scale(1.5); break;
     case 'zoom-out': map?.scale(1 / 1.5); break;
     case 'zoom-reset': map?.reset(); break;
+    case 'city-names':
+      settings.cityNames = !settings.cityNames;
+      rememberSettings();
+      button.setAttribute('aria-pressed', String(settings.cityNames));
+      map?.setCityNames(settings.cityNames);
+      break;
     case 'reload-map': void loadMap(); break;
     case 'mode':
       settings.mode = value as Mode;
@@ -537,7 +552,7 @@ app.addEventListener('click', event => {
     case 'close-unit':
       learned = null;
       render();
-      focus('#learn-search');
+      focus('#learn-title');
       break;
   }
 });
@@ -559,6 +574,7 @@ app.addEventListener('change', event => {
     case 'round-length': settings.length = Number(input.value); break;
     case 'round-attempts': settings.attempts = Number(input.value); break;
     case 'round-retry': settings.retry = (input as HTMLInputElement).checked; break;
+    case 'round-only': settings.roundOnly = (input as HTMLInputElement).checked; break;
     case 'stats-level': statsLevel = input.value as Level | ''; renderStatsRows(); return;
     default: return;
   }
@@ -592,6 +608,7 @@ async function loadMap() {
     if (!response.ok) throw new Error(`Map request failed: ${response.status}`);
     const data: MapData = await response.json();
     map = new TerrainMap(mapCanvas, data, id => { if (screen === 'learn') openUnit(id); else answer(id); });
+    map.setCityNames(settings.cityNames);
     mapFailed = false;
     render();
   } catch {

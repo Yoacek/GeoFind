@@ -52,6 +52,7 @@ export class Game {
 
   get current() { return this.questions[this.index]; }
   get number() { return this.index + 1; }
+  get roundIds(): readonly string[] { return this.questions; }
   get total() { return this.questions.length; }
   get attemptsLeft() { return (this.isRetry ? 1 : this.attempts) - this.wrongGuesses.size; }
   get missed() { return this.main.filter(outcome => !outcome.correct).map(outcome => outcome.id); }

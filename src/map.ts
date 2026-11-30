@@ -21,6 +21,39 @@ interface MapState {
   locked?: boolean;
 }
 
+interface UnitLabel {
+  node: SVGTextElement;
+  xy: [number, number];
+  id: string;
+  shape: SVGPathElement | null;
+  width?: number;
+  fit?: { scale: number; inside: boolean };
+}
+
+function fitsLabel(label: UnitLabel, width: number, scale: number) {
+  const { shape } = label;
+  if (!shape) return scale >= 4;
+  // Reuse the containment check while panning and between small zoom changes.
+  const step = Math.floor(scale * 4) / 4;
+  if (label.fit?.scale === step) return label.fit.inside;
+  const [x, y] = label.xy;
+  const halfWidth = (width / 2 + 3) / step;
+  const halfHeight = 10 / step;
+  const samples = Math.ceil((width + 6) / 12);
+  const point = new DOMPoint();
+  const rows = [-halfHeight, 0, halfHeight];
+  let inside = true;
+  for (let index = 0; index <= samples && inside; index++) {
+    point.x = x - halfWidth + 2 * halfWidth * index / samples;
+    inside = rows.every(offset => {
+      point.y = y + offset;
+      return shape.isPointInFill(point);
+    });
+  }
+  label.fit = { scale: step, inside };
+  return inside;
+}
+
 const namespace = 'http://www.w3.org/2000/svg';
 function element<K extends keyof SVGElementTagNameMap>(tag: K) {
   return document.createElementNS(namespace, tag);
@@ -43,7 +76,7 @@ export class TerrainMap {
   private markers = element('g');
   private foreground = element('g');
   private names = element('g');
-  private nameAnchors: { node: SVGTextElement; xy: [number, number]; width: number; id: string }[] = [];
+  private nameAnchors: UnitLabel[] = [];
   private frame = { left: 0, top: 0, right: 1, bottom: 1 };
   private projection = geoConicConformal().parallels([49, 51]).rotate([-15.5, 0]);
   private path = geoPath(this.projection);
@@ -250,7 +283,8 @@ export class TerrainMap {
       const node = element('text');
       node.textContent = unitsById.get(id)!.name;
       this.names.append(node);
-      return { node, id, xy: this.projection(this.data.labels[id])!, width: node.getComputedTextLength() };
+      const shape = this.targets.get(id)!.querySelector<SVGPathElement>('.choice-fill');
+      return { node, id, shape, xy: this.projection(this.data.labels[id])! };
     });
     this.positionAnchors();
     this.styleChoices();
@@ -308,23 +342,30 @@ export class TerrainMap {
     for (const { node, xy: [x, y] } of this.anchors) {
       node.setAttribute('transform', `translate(${x},${y}) scale(${1 / this.transform.k})`);
     }
-    const visible = this.state.view === 'learn' && this.transform.k >= 2.4;
+    const visible = this.state.view === 'learn' && this.transform.k >= 3.25;
     this.names.style.visibility = visible ? 'visible' : 'hidden';
     if (!visible) return;
     const occupied: { x: number; y: number; width: number }[] = [];
     const active = this.state.active;
     const anchors = active ? [...this.nameAnchors].sort((a, b) => Number(b.id === active) - Number(a.id === active)) : this.nameAnchors;
-    for (const { node, xy, width, id } of anchors) {
+    for (const label of anchors) {
+      const { node, xy, shape } = label;
+      const width = label.width ??= node.getComputedTextLength();
       const [x, y] = this.transform.apply(xy);
-      const offset = this.data.units[id].type === 'Point' ? -16 : 0;
+      const offset = shape ? 0 : -16;
       const baseline = y + offset;
       const hidden = x < -width || x > this.width + width || baseline < 0 || baseline > this.height ||
-        occupied.some(other => Math.abs(baseline - other.y) < 17 && Math.abs(x - other.x) < (width + other.width) / 2 + 5);
+        occupied.some(other => Math.abs(baseline - other.y) < 17 && Math.abs(x - other.x) < (width + other.width) / 2 + 5) ||
+        !fitsLabel(label, width, this.transform.k);
       node.style.display = hidden ? 'none' : '';
       if (hidden) continue;
       occupied.push({ x, y: baseline, width });
       node.setAttribute('transform', `translate(${xy}) scale(${1 / this.transform.k}) translate(0,${offset})`);
     }
+  }
+
+  setCityNames(visible: boolean) {
+    this.svg.dataset.cityNames = String(visible);
   }
 
   scale(amount: number) {
