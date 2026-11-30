@@ -28,13 +28,14 @@ interface Settings {
   retry: boolean;
   roundOnly: boolean;
   roundOptionsOnly: boolean;
+  newQuestionsEachRound: boolean;
   cityNames: boolean;
 }
 
 function readSettings(): Settings {
   const defaults: Settings = {
     mode: 'find', level: 'term', selectedIds: null, length: 10, attempts: 3,
-    retry: false, roundOnly: false, roundOptionsOnly: false, cityNames: true,
+    retry: false, roundOnly: false, roundOptionsOnly: false, newQuestionsEachRound: true, cityNames: true,
   };
   try {
     const value = JSON.parse(localStorage.getItem(settingsKey) ?? '{}');
@@ -49,6 +50,7 @@ function readSettings(): Settings {
       retry: value.retry === true,
       roundOnly: value.roundOnly === true,
       roundOptionsOnly: value.roundOptionsOnly === true,
+      newQuestionsEachRound: value.newQuestionsEachRound !== false,
       cityNames: value.cityNames !== false,
     };
   } catch {
@@ -63,6 +65,7 @@ let screen: Screen = 'setup';
 let map: TerrainMap | null = null;
 let mapFailed = false;
 let game: Game | null = null;
+const usedQuestions = new Set<string>();
 let learned: string | null = null;
 let learnLevel = settings.level;
 let learnSelection: string[] | null = null;
@@ -211,6 +214,7 @@ function renderSetup() {
         </select>${icon('chevron')}</span></label>` : ''}
         <label class="check-field"><input type="checkbox" id="round-only" ${settings.roundOnly ? 'checked' : ''} /> Na mapě jen položky z tohoto kola</label>
         ${settings.mode === 'identify' && settings.roundOnly ? `<label class="check-field round-subsetting"><input type="checkbox" id="round-options-only" ${settings.roundOptionsOnly ? 'checked' : ''} /> Také v možnostech odpovědí</label>` : ''}
+        ${settings.mode !== 'learn' ? `<label class="check-field"><input type="checkbox" id="new-questions" ${settings.newQuestionsEachRound ? 'checked' : ''} /> Každé kolo nové pojmy</label>` : ''}
         <label class="check-field"><input type="checkbox" id="round-retry" ${settings.retry ? 'checked' : ''} /> Na konci zopakovat chyby</label>
       </div>
     </details>
@@ -259,6 +263,7 @@ function renderResults() {
   const total = session.main.length;
   const duration = session.main.reduce((sum, item) => sum + item.durationMs, 0);
   const retryCorrect = session.retries.filter(item => item.correct).length;
+  const canContinue = canStartRound(itemsAt(settings.level, settings.selectedIds));
   return `<div class="panel-body results-panel">
     <div class="result-icon">${icon('trophy')}</div>
     <h2 id="result-title" tabindex="-1">Kolo dokončeno</h2>
@@ -267,8 +272,9 @@ function renderResults() {
     <div class="result-metrics"><div><span>Úspěšnost</span><strong>${total ? Math.round(100 * correct / total) : 0} %</strong></div>
       <div><span>Čas odpovědí</span><strong>${timeLabel(duration)}</strong></div><div><span>Průměr na otázku</span><strong>${average(duration, total)}</strong></div></div>
     ${session.isRetry ? `<p class="retry-result">Opravné kolo <strong>${retryCorrect} / ${session.retries.length}</strong></p>` : ''}
+    ${!canContinue ? '<p class="result-score-label">Prošel jsi všechny vybrané položky.</p>' : ''}
     ${settings.retry && !session.isRetry && session.missed.length ? `<button type="button" class="button button-primary full" data-action="retry">${icon('replay')} Zopakovat chyby <span class="button-count">${session.missed.length}</span></button>` :
-      `<button type="button" class="button button-primary full" data-action="start">${icon('replay')} Hrát znovu</button>`}
+      canContinue ? `<button type="button" class="button button-primary full" data-action="start">${icon('replay')} ${settings.newQuestionsEachRound ? 'Další kolo' : 'Hrát znovu'}</button>` : ''}
     <button type="button" class="button button-quiet full" data-action="home">Zpět k nastavení</button>
   </div>`;
 }
@@ -390,14 +396,23 @@ function showLearn() {
   focus('#learn-title');
 }
 
+function canStartRound(pool: readonly Unit[]) {
+  return pool.some(unit => !settings.newQuestionsEachRound || !usedQuestions.has(unit.id));
+}
+
 function start() {
   if (!map) return;
   if (settings.mode === 'learn') { showLearn(); return; }
+  if (screen === 'setup') usedQuestions.clear();
   const pool = itemsAt(settings.level, settings.selectedIds);
-  if (!pool.length) return;
+  if (!canStartRound(pool)) return;
   game = new Game(settings.mode, itemsAt(settings.level).map(unit => unit.id), pool.map(unit => unit.id), settings.length, settings.attempts, {
     roundOptionsOnly: settings.roundOnly && settings.roundOptionsOnly,
+    usedQuestions: settings.newQuestionsEachRound ? usedQuestions : undefined,
   });
+  if (settings.newQuestionsEachRound) {
+    for (const id of game.roundIds) usedQuestions.add(id);
+  }
   screen = 'quiz';
   newQuestion();
 }
@@ -581,6 +596,7 @@ app.addEventListener('change', event => {
     case 'round-retry': settings.retry = (input as HTMLInputElement).checked; break;
     case 'round-only': settings.roundOnly = (input as HTMLInputElement).checked; break;
     case 'round-options-only': settings.roundOptionsOnly = (input as HTMLInputElement).checked; break;
+    case 'new-questions': settings.newQuestionsEachRound = (input as HTMLInputElement).checked; break;
     case 'stats-level': statsLevel = input.value as Level | ''; renderStatsRows(); return;
     default: return;
   }

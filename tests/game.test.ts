@@ -73,6 +73,25 @@ test('identify can limit answer options to the questions in each round', () => {
   assert.deepEqual(game.options, ['c']);
 });
 
+test('successive quizzes use only available questions and shorten the final round', () => {
+  const units = ['a', 'b', 'c', 'd', 'e'];
+  const usedQuestions = new Set<string>();
+  const options = { usedQuestions, roundOptionsOnly: true, random: () => 0 };
+  for (const expectedLength of [2, 2, 1]) {
+    const game = new Game('identify', units, units, 2, 1, options);
+    assert.equal(game.total, expectedLength);
+    assert.ok(game.options.every(id => game.roundIds.includes(id)));
+    for (const id of game.roundIds) {
+      assert.ok(!usedQuestions.has(id));
+      usedQuestions.add(id);
+    }
+  }
+  assert.deepEqual([...usedQuestions].sort(), units);
+  usedQuestions.clear();
+  const restarted = new Game('identify', units, units, 2, 1, options);
+  assert.equal(restarted.total, 2);
+});
+
 test('catalog coverage, colors, and spherical geometry', () => {
   const read = (filename: string) => JSON.parse(readFileSync(new URL(`../src/data/${filename}.json`, import.meta.url), 'utf8'));
   const catalog = read('catalog');

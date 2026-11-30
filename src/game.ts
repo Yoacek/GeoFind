@@ -7,6 +7,12 @@ export interface Outcome {
   durationMs: number;
 }
 
+interface GameOptions {
+  random?: () => number;
+  roundOptionsOnly?: boolean;
+  usedQuestions?: ReadonlySet<string>;
+}
+
 export function shuffle<T>(items: readonly T[], random = Math.random) {
   const result = [...items];
   for (let index = result.length - 1; index > 0; index--) {
@@ -39,7 +45,7 @@ export class Game {
     pool: readonly string[],
     limit: number,
     attempts: number,
-    { random = Math.random, roundOptionsOnly = false }: { random?: () => number; roundOptionsOnly?: boolean } = {},
+    { random = Math.random, roundOptionsOnly = false, usedQuestions }: GameOptions = {},
   ) {
     this.mode = mode;
     this.candidates = candidates;
@@ -47,7 +53,8 @@ export class Game {
     this.random = random;
     this.roundOptionsOnly = roundOptionsOnly;
     this.questionPool = new Set(pool);
-    this.questions = shuffle([...this.questionPool], this.random).slice(0, limit || undefined);
+    const available = [...this.questionPool].filter(id => !usedQuestions?.has(id));
+    this.questions = shuffle(available, this.random).slice(0, limit || undefined);
     if (!this.questions.length) throw new Error('A quiz needs at least one question.');
     this.prepareQuestion();
   }
