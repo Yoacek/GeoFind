@@ -1,5 +1,6 @@
 import { geoArea, geoConicConformal, geoGraticule, geoPath } from 'd3-geo';
 import { select, type Selection } from 'd3-selection';
+import 'd3-transition';
 import { zoom, zoomIdentity, type ZoomBehavior, type ZoomTransform } from 'd3-zoom';
 import type { Geometry } from 'geojson';
 import { unitsById } from './catalog';
@@ -40,6 +41,7 @@ export class TerrainMap {
   private choices = element('g');
   private labels = element('g');
   private markers = element('g');
+  private foreground = element('g');
   private names = element('g');
   private nameAnchors: { node: SVGTextElement; xy: [number, number]; width: number; id: string }[] = [];
   private frame = { left: 0, top: 0, right: 1, bottom: 1 };
@@ -54,6 +56,7 @@ export class TerrainMap {
   private targets = new Map<string, SVGGElement>();
   private anchors: { node: SVGGElement; xy: [number, number] }[] = [];
   private focused: string | undefined;
+  private raised?: { node: SVGGElement; layer: SVGGElement; next: Element | null };
 
   constructor(mount: HTMLElement, private data: MapData, onSelect: (id: string) => void) {
     this.svg.classList.add('terrain');
@@ -62,7 +65,8 @@ export class TerrainMap {
     this.land.setAttribute('aria-hidden', 'true');
     this.labels.setAttribute('aria-hidden', 'true');
     this.labels.classList.add('map-labels');
-    this.world.append(this.land, this.choices, this.labels, this.markers, this.names);
+    this.foreground.classList.add('map-foreground');
+    this.world.append(this.land, this.choices, this.markers, this.foreground, this.labels, this.names);
     this.names.classList.add('unit-names');
     this.names.setAttribute('aria-hidden', 'true');
     this.svg.append(this.world);
@@ -119,7 +123,7 @@ export class TerrainMap {
     observer.observe(document.querySelector('.topbar')!);
   }
 
-  refreshLayout() {
+  private refreshLayout() {
     const { width, height } = this.svg.getBoundingClientRect();
     if (width < 2 || height < 2) return;
     const panel = document.querySelector('#panel')!.getBoundingClientRect();
@@ -131,6 +135,9 @@ export class TerrainMap {
       bottom: mobile ? Math.max(header.bottom + 60, panel.top - 10) : height - 44,
     };
     if (this.width === width && this.height === height && Object.entries(frame).every(([key, value]) => this.frame[key as keyof typeof frame] === value)) return;
+    const sameViewport = this.width === width && this.height === height;
+    const previousScale = this.projection.scale();
+    const previousOrigin = this.projection.translate();
     this.frame = frame;
     this.width = width;
     this.height = height;
@@ -139,8 +146,15 @@ export class TerrainMap {
     this.projection.fitExtent([[frame.left, frame.top], [frame.right, frame.bottom]], this.data.outline);
     this.drawLand();
     this.drawChoices();
-    if (this.state.active && (this.state.view !== 'find' || this.state.answer === 'wrong')) this.focus(this.state.active);
-    else this.reset();
+    if (sameViewport && this.state.view === 'identify') {
+      // Keep the current map position when feedback changes the height of the quiz panel.
+      const scale = this.transform.k * previousScale / this.projection.scale();
+      const [originX, originY] = this.transform.apply(previousOrigin);
+      const [nextX, nextY] = this.projection.translate();
+      this.selection.call(this.behavior.transform, zoomIdentity.translate(originX - nextX * scale, originY - nextY * scale).scale(scale));
+    } else if (this.state.active && (this.state.view === 'identify' || this.state.answer === 'wrong')) {
+      this.focus(this.state.active);
+    } else this.reset();
   }
 
   private drawLand() {
@@ -192,6 +206,8 @@ export class TerrainMap {
   private drawChoices() {
     this.choices.replaceChildren();
     this.markers.replaceChildren();
+    this.foreground.replaceChildren();
+    this.raised = undefined;
     this.targets.clear();
     const span = this.state.ids.map(id => [id, this.data.units[id]] as const);
     const polygons = span.filter(([, shape]) => shape.type !== 'Point').sort((a, b) => geoArea(b[1]) - geoArea(a[1]));
@@ -273,6 +289,19 @@ export class TerrainMap {
         node.removeAttribute('aria-label');
       }
     });
+    const foregroundId = this.state.active ?? Array.from(this.state.tried ?? []).at(-1);
+    const foreground = foregroundId ? this.targets.get(foregroundId) : undefined;
+    if (foreground === this.raised?.node) return;
+    if (this.raised) {
+      const { node, layer, next } = this.raised;
+      layer.insertBefore(node, next);
+      this.raised = undefined;
+    }
+    if (foreground) {
+      const layer = foreground.classList.contains('choice-pin') ? this.markers : this.choices;
+      this.raised = { node: foreground, layer, next: foreground.nextElementSibling };
+      this.foreground.append(foreground);
+    }
   }
 
   private positionAnchors() {
@@ -307,7 +336,12 @@ export class TerrainMap {
     this.selection.call(this.behavior.transform, zoomIdentity);
   }
 
-  focus(id: string) {
+  showQuestion(id: string) {
+    this.refreshLayout();
+    this.focus(id, true);
+  }
+
+  focus(id: string, animate = false) {
     const geometry = this.data.units[id];
     if (!geometry || this.width <= 1) return;
     const [[x0, y0], [x1, y1]] = this.path.bounds(geometry);
@@ -315,6 +349,9 @@ export class TerrainMap {
     const scale = Math.max(1, Math.min(7, 0.6 / Math.max((x1 - x0) / (right - left), (y1 - y0) / (bottom - top), 0.09)));
     const target = zoomIdentity.translate((left + right) / 2, (top + bottom) / 2)
       .scale(scale).translate(-(x0 + x1) / 2, -(y0 + y1) / 2);
-    this.selection.call(this.behavior.transform, scale === 1 ? zoomIdentity : target);
+    const destination = scale === 1 ? zoomIdentity : target;
+    if (animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      this.selection.interrupt().transition().duration(780).call(this.behavior.transform, destination, [(left + right) / 2, (top + bottom) / 2]);
+    } else this.selection.call(this.behavior.transform, destination);
   }
 }

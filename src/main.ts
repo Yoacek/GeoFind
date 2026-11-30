@@ -9,9 +9,9 @@ import mapUrl from './data/map.json?url';
 import { emptyProgress, Progress, type UnitProgress } from './progress';
 
 const modes = {
-  find: { label: 'Najdi na mapě', description: 'Vyber správné místo podle názvu', icon: 'target' },
-  identify: { label: 'Poznej zobrazené', description: 'Pojmenuj zvýrazněný tvar', icon: 'scan' },
-  learn: { label: 'Učení', description: 'Procházej mapu a učivo', icon: 'book' },
+  find: { label: 'Najdi na mapě', description: 'Vyber správné místo podle názvu' },
+  identify: { label: 'Poznej zobrazené', description: 'Pojmenuj zvýrazněný tvar' },
+  learn: { label: 'Učení', description: 'Procházej mapu a učivo' },
 } as const;
 
 const levelOrder = Object.keys(levels) as Level[];
@@ -146,7 +146,7 @@ function branchSelect(level: Level, selected: string[] | null, id: string) {
     <div class="branch-list">${branches.map(branch => {
       const members = branchMembers(level, branch);
       const count = members.filter(unit => !selected || selected.includes(unit.id)).length;
-      return `<label style="--depth:${ancestors(branch).length}"><input type="checkbox" data-branch="${branch.id}" ${count === members.length ? 'checked' : ''} ${count && count < members.length ? 'data-partial' : ''}> ${escape(branch.name)}</label>`;
+      return `<label style="--depth:${ancestors(branch).length};--branch-color:${branch.color}"><input type="checkbox" data-branch="${branch.id}" ${count === members.length ? 'checked' : ''} ${count && count < members.length ? 'data-partial' : ''}> ${escape(branch.name)}</label>`;
     }).join('')}</div></details>`;
 }
 
@@ -183,7 +183,7 @@ function renderSetup() {
     <div class="mode-buttons">${(Object.keys(modes) as Mode[]).map(mode => {
       const item = modes[mode];
       return `<button class="mode-button" aria-pressed="${settings.mode === mode}" type="button" data-action="mode" data-value="${mode}">
-        <span class="mode-icon">${icon(item.icon)}</span><span class="mode-copy"><strong>${item.label}</strong><small>${item.description}</small></span><span class="mode-indicator" aria-hidden="true"></span></button>`;
+        <span class="mode-copy"><strong>${item.label}</strong><small>${item.description}</small></span><span class="mode-indicator" aria-hidden="true"></span></button>`;
     }).join('')}</div>
     <div class="setup-options">
       <p class="field-label">Úroveň členění</p>
@@ -358,7 +358,7 @@ function newQuestion() {
   stats.seen(game!.current);
   syncClock();
   render();
-  if (game!.mode === 'identify') map?.focus(game!.current);
+  if (game!.mode === 'identify') map?.showQuestion(game!.current);
   else map?.reset();
   startOfScreen();
   focus('#question');
@@ -392,7 +392,7 @@ function finishAnswer(outcome: Outcome) {
   syncClock();
   if (!game!.isRetry) stats.record(outcome);
   render();
-  if (!outcome.correct || game!.mode === 'identify') map?.focus(outcome.id);
+  if (!outcome.correct && game!.mode === 'find') map?.focus(outcome.id);
   focus('[data-action="next"]');
 }
 
@@ -424,7 +424,6 @@ function openUnit(id: string) {
   }
   stats.seen(id);
   render();
-  map?.focus(id);
   const detail = panel.querySelector<HTMLElement>('.unit-detail');
   if (detail && detail.getBoundingClientRect().bottom > panel.getBoundingClientRect().bottom) {
     panel.scrollTop += detail.getBoundingClientRect().top - panel.getBoundingClientRect().top - 8;
@@ -538,7 +537,6 @@ app.addEventListener('click', event => {
     case 'close-unit':
       learned = null;
       render();
-      map?.reset();
       focus('#learn-search');
       break;
   }
