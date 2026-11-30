@@ -37,12 +37,15 @@ interface Settings {
   newQuestionsEachRound: boolean;
   questionOrder: QuestionOrder;
   cityNames: boolean;
+  autoAdvance: boolean;
+  advanceDelay: number;
 }
 
 function readSettings(): Settings {
   const defaults: Settings = {
     mode: 'find', level: 'term', selectedIds: null, length: 10, attempts: 3,
     retry: false, roundOnly: false, roundOptionsOnly: false, newQuestionsEachRound: true, questionOrder: 'random', cityNames: true,
+    autoAdvance: true, advanceDelay: 1500,
   };
   try {
     const value = JSON.parse(localStorage.getItem(settingsKey) ?? '{}');
@@ -60,6 +63,9 @@ function readSettings(): Settings {
       newQuestionsEachRound: value.newQuestionsEachRound !== false,
       questionOrder: Object.hasOwn(questionOrders, value.questionOrder) ? value.questionOrder : defaults.questionOrder,
       cityNames: value.cityNames !== false,
+      autoAdvance: value.autoAdvance !== false,
+      advanceDelay: Number.isInteger(value.advanceDelay) && value.advanceDelay >= 0 && value.advanceDelay <= 3000 && value.advanceDelay % 100 === 0
+        ? value.advanceDelay : defaults.advanceDelay,
     };
   } catch {
     return defaults;
@@ -88,6 +94,12 @@ let statsLevel: Level | '' = '';
 let advancedOpen = false;
 let timeStarted: number | null = null;
 let timeAccumulated = 0;
+let feedbackStarted: number | null = null;
+let feedbackElapsed = 0;
+let feedbackFrame = 0;
+
+const delayFormatter = new Intl.NumberFormat('cs', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const delayLabel = () => `${delayFormatter.format(settings.advanceDelay / 1000)} s`;
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
 app.innerHTML = `
@@ -96,7 +108,10 @@ app.innerHTML = `
       <h1><button type="button" class="brand" data-action="home" aria-label="GeoFind, geomorfologie Česka, úvodní obrazovka">
         <img src="/geofind.svg" alt="" width="36" height="36" /> <span>GeoFind</span> <span class="subject">Geomorfologie Česka</span>
       </button></h1>
-      <button type="button" class="text-button stats-trigger" data-action="stats">Statistiky</button>
+      <div class="topbar-actions">
+        <button type="button" class="text-button topbar-action" data-action="stats">Statistiky</button>
+        <button type="button" class="text-button topbar-action" data-action="settings" aria-haspopup="dialog">Nastavení</button>
+      </div>
     </div>
   </header>
   <main class="main">
@@ -131,11 +146,30 @@ app.innerHTML = `
     </div>
     <div id="stats-rows" class="stats-table"></div>
     <details id="reset-stats" class="reset-stats"><summary>Vymazat statistiky</summary><p>Počty zobrazení, výsledky i časy se vynulují.</p><button class="button button-danger" type="button" data-action="reset-stats">Potvrdit vymazání</button></details>
+  </dialog>
+  <dialog id="settings" aria-labelledby="settings-title">
+    <div class="dialog-heading">
+      <h2 id="settings-title">Nastavení</h2>
+      <button type="button" class="icon-button" data-action="close-settings" aria-label="Zavřít nastavení">${icon('close')}</button>
+    </div>
+    <div class="advance-settings">
+      <label class="advance-toggle"><span>Automaticky přejít na další otázku</span>
+        <input type="checkbox" role="switch" id="auto-advance" ${settings.autoAdvance ? 'checked' : ''}>
+      </label>
+      <div class="advance-delay">
+        <div><label for="advance-delay">Prodleva mezi otázkami</label><output id="advance-delay-value" for="advance-delay">${delayLabel()}</output></div>
+        <input type="range" id="advance-delay" min="0" max="3" step="0.1" value="${settings.advanceDelay / 1000}"
+          aria-valuetext="${delayLabel()}" ${settings.autoAdvance ? '' : 'disabled'}>
+      </div>
+    </div>
   </dialog>`;
 
 const panel = document.querySelector<HTMLElement>('#panel')!;
 const workspace = document.querySelector<HTMLElement>('.workspace')!;
 const dialog = document.querySelector<HTMLDialogElement>('#stats')!;
+const settingsDialog = document.querySelector<HTMLDialogElement>('#settings')!;
+const delayInput = document.querySelector<HTMLInputElement>('#advance-delay')!;
+const delayValue = document.querySelector<HTMLOutputElement>('#advance-delay-value')!;
 const mapCanvas = document.querySelector<HTMLElement>('#map-canvas')!;
 
 const escape = (value: string) => value.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
@@ -398,12 +432,66 @@ function elapsed() {
 }
 
 function syncClock() {
-  const run = screen === 'quiz' && game && !game.result && !dialog.open && !document.hidden;
+  const run = screen === 'quiz' && game && !game.result && !quizPaused();
   if (run && timeStarted === null) timeStarted = performance.now();
   if (!run && timeStarted !== null) {
     timeAccumulated += performance.now() - timeStarted;
     timeStarted = null;
   }
+}
+
+function quizPaused() {
+  return dialog.open || settingsDialog.open || document.hidden;
+}
+
+function resetAdvance() {
+  cancelAnimationFrame(feedbackFrame);
+  feedbackFrame = 0;
+  feedbackStarted = null;
+  feedbackElapsed = 0;
+  panel.classList.remove('advancing');
+  panel.style.removeProperty('--advance-progress');
+}
+
+function syncAdvance() {
+  if (screen !== 'quiz' || !game?.result || !settings.autoAdvance) {
+    resetAdvance();
+    return;
+  }
+  panel.classList.toggle('advancing', settings.advanceDelay >= 1000);
+  if (quizPaused()) {
+    cancelAnimationFrame(feedbackFrame);
+    feedbackFrame = 0;
+    if (feedbackStarted !== null) feedbackElapsed += performance.now() - feedbackStarted;
+    feedbackStarted = null;
+    return;
+  }
+  if (feedbackFrame) return;
+  feedbackStarted = performance.now();
+  feedbackFrame = requestAnimationFrame(tickAdvance);
+}
+
+function tickAdvance(now: number) {
+  feedbackFrame = 0;
+  const elapsed = feedbackElapsed + Math.max(0, now - feedbackStarted!);
+  if (elapsed >= settings.advanceDelay) {
+    advanceQuestion();
+    return;
+  }
+  if (settings.advanceDelay >= 1000) panel.style.setProperty('--advance-progress', String(elapsed / settings.advanceDelay));
+  feedbackFrame = requestAnimationFrame(tickAdvance);
+}
+
+function advanceQuestion() {
+  if (screen !== 'quiz' || !game?.result) return;
+  resetAdvance();
+  if (game.next()) newQuestion();
+  else if (game.complete) showResults();
+}
+
+function syncQuizTimers() {
+  syncClock();
+  syncAdvance();
 }
 
 function newQuestion() {
@@ -477,6 +565,7 @@ function finishAnswer(outcome: Outcome) {
   render();
   if (!outcome.correct && game!.mode === 'find') map?.focus(outcome.id);
   focus('[data-action="next"]');
+  syncAdvance();
 }
 
 function answer(id: string) {
@@ -548,7 +637,7 @@ async function paintStats() {
 function showStats() {
   if (dialog.open) return;
   dialog.showModal();
-  syncClock();
+  syncQuizTimers();
   void paintStats();
 }
 
@@ -558,6 +647,7 @@ app.addEventListener('click', event => {
   const { action, value = '' } = button.dataset;
   switch (action) {
     case 'home':
+      resetAdvance();
       screen = 'setup';
       syncClock();
       game = null;
@@ -567,6 +657,11 @@ app.addEventListener('click', event => {
       focus('[data-action="start"]');
       break;
     case 'stats': showStats(); break;
+    case 'settings':
+      settingsDialog.showModal();
+      syncQuizTimers();
+      break;
+    case 'close-settings': settingsDialog.close(); break;
     case 'close-stats': dialog.close(); break;
     case 'reset-stats': {
       const reset = stats.reset();
@@ -610,10 +705,7 @@ app.addEventListener('click', event => {
       if (result) finishAnswer(result);
       break;
     }
-    case 'next':
-      if (game?.next()) newQuestion();
-      else if (game?.complete) showResults();
-      break;
+    case 'next': advanceQuestion(); break;
     case 'retry':
       if (game?.startRetry()) { screen = 'quiz'; newQuestion(); }
       break;
@@ -658,6 +750,12 @@ app.addEventListener('change', event => {
     return;
   }
   switch (input.id) {
+    case 'auto-advance':
+      settings.autoAdvance = (input as HTMLInputElement).checked;
+      delayInput.disabled = !settings.autoAdvance;
+      rememberSettings();
+      syncAdvance();
+      return;
     case 'round-length': settings.length = Number(input.value); break;
     case 'question-order': settings.questionOrder = input.value as QuestionOrder; break;
     case 'round-attempts': settings.attempts = Number(input.value); break;
@@ -675,14 +773,22 @@ app.addEventListener('change', event => {
 
 app.addEventListener('input', event => {
   const input = event.target as HTMLInputElement;
+  if (input === delayInput) {
+    settings.advanceDelay = Math.round(input.valueAsNumber * 10) * 100;
+    delayValue.value = delayLabel();
+    delayInput.setAttribute('aria-valuetext', delayLabel());
+    rememberSettings();
+    syncAdvance();
+  }
   if (input.id === 'learn-search') { learnQuery = input.value; renderLearnList(); renderMap(); }
   if (input.id === 'stats-search') { statsQuery = input.value; renderStatsRows(); }
 });
 
-dialog.addEventListener('close', syncClock);
-document.addEventListener('visibilitychange', syncClock);
+dialog.addEventListener('close', syncQuizTimers);
+settingsDialog.addEventListener('close', syncQuizTimers);
+document.addEventListener('visibilitychange', syncQuizTimers);
 document.addEventListener('keydown', event => {
-  if (screen !== 'quiz' || dialog.open || game?.mode !== 'identify' || game.result) return;
+  if (screen !== 'quiz' || quizPaused() || game?.mode !== 'identify' || game.result) return;
   const index = ['a', 'b', 'c', 'd'].indexOf(event.key.toLowerCase());
   if (index >= 0 && game.options[index] && !event.altKey && !event.ctrlKey && !event.metaKey) answer(game.options[index]);
 });
