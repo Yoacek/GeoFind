@@ -1,12 +1,25 @@
 import { openDB, type DBSchema } from 'idb';
 import type { Outcome } from './game';
 
+interface QuizAppearance {
+  token: string;
+  correct?: boolean;
+}
+
+interface QuizProgress {
+  seen: number;
+  correct: number;
+  wrong: number;
+  recent: QuizAppearance[];
+}
+
 export interface UnitProgress {
   id: string;
   seen: number;
   correct: number;
   wrong: number;
   durationMs: number;
+  quiz?: QuizProgress;
 }
 
 interface ProgressDatabase extends DBSchema {
@@ -15,6 +28,29 @@ interface ProgressDatabase extends DBSchema {
 
 export function emptyProgress(id: string): UnitProgress {
   return { id, seen: 0, correct: 0, wrong: 0, durationMs: 0 };
+}
+
+function quizProgress(entry: UnitProgress): QuizProgress {
+  return entry.quiz ?? {
+    seen: entry.correct + entry.wrong,
+    correct: entry.correct,
+    wrong: entry.wrong,
+    recent: [],
+  };
+}
+
+function percentage(correct: number, answered: number) {
+  return answered ? Math.round(100 * correct / answered) : null;
+}
+
+export function quizPerformance(entry: UnitProgress) {
+  const quiz = quizProgress(entry);
+  const answered = quiz.recent.filter(appearance => appearance.correct !== undefined);
+  return {
+    seen: quiz.seen,
+    accuracy: percentage(quiz.correct, quiz.correct + quiz.wrong),
+    recentAccuracy: percentage(answered.filter(appearance => appearance.correct).length, answered.length),
+  };
 }
 
 export class Progress {
@@ -29,13 +65,35 @@ export class Progress {
     this.update(id, entry => ({ ...entry, seen: entry.seen + 1 }));
   }
 
-  record({ id, correct, durationMs }: Outcome) {
-    this.update(id, entry => ({
-      ...entry,
-      correct: entry.correct + Number(correct),
-      wrong: entry.wrong + Number(!correct),
-      durationMs: entry.durationMs + durationMs,
-    }));
+  seenInQuiz(id: string) {
+    const token = crypto.getRandomValues(new Uint32Array(4)).join('-');
+    this.update(id, entry => {
+      const quiz = quizProgress(entry);
+      return {
+        ...entry,
+        seen: entry.seen + 1,
+        quiz: { ...quiz, seen: quiz.seen + 1, recent: [...quiz.recent.slice(-3), { token }] },
+      };
+    });
+    return token;
+  }
+
+  record({ id, correct, durationMs }: Outcome, token: string, retry: boolean) {
+    this.update(id, entry => {
+      const quiz = quizProgress(entry);
+      return {
+        ...entry,
+        correct: entry.correct + Number(!retry && correct),
+        wrong: entry.wrong + Number(!retry && !correct),
+        durationMs: entry.durationMs + (retry ? 0 : durationMs),
+        quiz: {
+          ...quiz,
+          correct: quiz.correct + Number(correct),
+          wrong: quiz.wrong + Number(!correct),
+          recent: quiz.recent.map(appearance => appearance.token === token ? { token, correct } : appearance),
+        },
+      };
+    });
   }
 
   private async getDb() {

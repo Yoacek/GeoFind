@@ -6,7 +6,7 @@ import { Game, type Mode, type Outcome } from './game';
 import { icon } from './icons';
 import { TerrainMap, type MapData } from './map';
 import mapUrl from './data/map.json?url';
-import { emptyProgress, Progress, type UnitProgress } from './progress';
+import { emptyProgress, Progress, quizPerformance, type UnitProgress } from './progress';
 
 const modes = {
   find: { label: 'Najdi na mapě', description: 'Vyber správné místo podle názvu' },
@@ -70,7 +70,9 @@ let learned: string | null = null;
 let learnLevel = settings.level;
 let learnSelection: string[] | null = null;
 let learnQuery = '';
+let learnPerformanceMap = false;
 let wrongChoice: string | undefined;
+let quizAppearance = '';
 let statsData = new Map<string, UnitProgress>();
 let statsQuery = '';
 let statsLevel: Level | '' = '';
@@ -292,11 +294,26 @@ function renderLearnList() {
     <span class="swatch" style="--swatch:${unit.color}" aria-hidden="true"></span><span>${escape(unit.name)}</span>${learnQuery ? `<small>${primaryLevel[unit.level]}</small>` : ''}</button>`).join('') : '<p class="empty">Žádný pojem neodpovídá hledání.</p>';
 }
 
-function paintLearnSeen(id: string) {
-  void stats.snapshot().then(snapshot => {
-    const label = document.querySelector('#learn-seen');
-    if (label && screen === 'learn' && learned === id) label.textContent = String(snapshot.get(id)?.seen ?? 0);
-  });
+const accuracyLabel = (value: number | null) => value === null ? '—' : `${value} %`;
+
+function learnProgressDetails(id: string) {
+  const item = statsData.get(id) ?? emptyProgress(id);
+  const quiz = quizPerformance(item);
+  return `${icon('eye')} <span>Zobrazeno <strong id="learn-seen">${item.seen}</strong> · v kvízech <strong>${quiz.seen}</strong><br>
+    Úspěšnost <strong>${accuracyLabel(quiz.accuracy)}</strong> (poslední 4: <strong>${accuracyLabel(quiz.recentAccuracy)}</strong>)</span>`;
+}
+
+function paintLearnProgress() {
+  const detail = panel.querySelector('#learn-progress');
+  if (detail && learned) detail.innerHTML = learnProgressDetails(learned);
+  if (learnPerformanceMap) renderMap();
+}
+
+async function refreshLearnProgress() {
+  const snapshot = await stats.snapshot();
+  if (screen !== 'learn') return;
+  statsData = snapshot;
+  paintLearnProgress();
 }
 
 function renderLearn() {
@@ -306,13 +323,17 @@ function renderLearn() {
     <div class="panel-body learn-body">
       <label class="search-field">${icon('search')}<input id="learn-search" type="search" placeholder="Najít pojem…" aria-label="Vyhledat pojem" value="${escape(learnQuery)}" /></label>
       <div class="learn-filters">${levelButtons(learnLevel, 'learn-level')}${branchSelect(learnLevel, learnSelection, 'learn-branch')}</div>
+      <button type="button" class="button button-quiet learn-map-mode" data-action="learn-performance" aria-pressed="${learnPerformanceMap}">${icon('layers')} Mapa úspěšnosti</button>
+      ${learnPerformanceMap ? `<div class="performance-legend"><p>Poslední 4 výskyty v kvízech</p>
+        <p class="performance-scale"><span>0 %</span><i aria-hidden="true"></i><span>100 %</span>
+          <span class="performance-empty"><span aria-hidden="true"></span> Bez odpovědi</span></p></div>` : ''}
       ${unit ? `<article class="unit-detail" style="--swatch:${unit.color}">
         <div class="detail-top"><span>${primaryLevel[unit.level]}</span><button class="icon-button detail-close" type="button" data-action="close-unit" aria-label="Zavřít detail">${icon('close')}</button></div>
         <h3 id="unit-name" tabindex="-1">${escape(unit.name)}</h3>
         ${ancestors(unit).length ? `<p class="breadcrumb">${ancestors(unit).map(parent => `<button type="button" class="text-button" data-action="learn-unit" data-value="${parent.id}">${escape(parent.name)}</button>`).join('<span aria-hidden="true">/</span>')}</p>` : ''}
         ${unit.note ? `<p class="unit-note">${escape(unit.note)}</p>` : ''}
         ${unit.location ? `<p class="unit-location">${icon('pin')} <a href="${unit.source}" target="_blank" rel="noopener">Výchoz · ${escape(unit.location)}</a></p>` : ''}
-        <p class="detail-seen">${icon('eye')} Zobrazeno <strong id="learn-seen">…</strong></p>
+        <p class="detail-seen" id="learn-progress">${learnProgressDetails(unit.id)}</p>
         ${children.length ? `<div class="unit-children"><p>V této jednotce</p>${children.map(child => `<button type="button" class="text-button" data-action="learn-unit" data-value="${child.id}">${escape(child.name)}</button>`).join('')}</div>` : ''}
       </article>` : ''}
       <div id="learn-list" class="learn-list" aria-label="Pojmy v učivu"></div>
@@ -328,7 +349,14 @@ function renderMap() {
   } else if (screen === 'learn') {
     const candidates = new Set(itemsAt(learnLevel, learnSelection).map(unit => unit.id));
     if (learned) candidates.add(learned);
-    map?.render({ ids: [...candidates], view: 'learn', active: learned ?? undefined });
+    const performance = learnPerformanceMap ? new Map<string, number>() : undefined;
+    if (performance) {
+      for (const [id, item] of statsData) {
+        const accuracy = quizPerformance(item).recentAccuracy;
+        if (accuracy !== null) performance.set(id, accuracy);
+      }
+    }
+    map?.render({ ids: [...candidates], view: 'learn', active: learned ?? undefined, performance });
   } else {
     map?.render({ ids: itemsAt(settings.level, settings.selectedIds).map(unit => unit.id), view: 'atlas' });
   }
@@ -341,10 +369,7 @@ function render() {
   panel.querySelectorAll<HTMLInputElement>('input[data-partial]').forEach(input => { input.indeterminate = true; });
   const details = panel.querySelector<HTMLDetailsElement>('#round-settings');
   details?.addEventListener('toggle', () => { advancedOpen = details.open; });
-  if (screen === 'learn') {
-    renderLearnList();
-    if (learned) paintLearnSeen(learned);
-  }
+  if (screen === 'learn') renderLearnList();
   renderMap();
 }
 
@@ -373,7 +398,7 @@ function newQuestion() {
   timeStarted = null;
   timeAccumulated = 0;
   wrongChoice = undefined;
-  stats.seen(game!.current);
+  quizAppearance = stats.seenInQuiz(game!.current);
   syncClock();
   render();
   if (game!.mode === 'identify') map?.showQuestion(game!.current);
@@ -391,6 +416,7 @@ function showLearn() {
   learnQuery = '';
   syncClock();
   render();
+  void refreshLearnProgress();
   map.reset();
   startOfScreen();
   focus('#learn-title');
@@ -419,7 +445,7 @@ function start() {
 
 function finishAnswer(outcome: Outcome) {
   syncClock();
-  if (!game!.isRetry) stats.record(outcome);
+  stats.record(outcome, quizAppearance, game!.isRetry);
   render();
   if (!outcome.correct && game!.mode === 'find') map?.focus(outcome.id);
   focus('[data-action="next"]');
@@ -453,6 +479,7 @@ function openUnit(id: string) {
   }
   stats.seen(id);
   render();
+  void refreshLearnProgress();
   const detail = panel.querySelector<HTMLElement>('.unit-detail');
   if (detail && detail.getBoundingClientRect().bottom > panel.getBoundingClientRect().bottom) {
     panel.scrollTop += detail.getBoundingClientRect().top - panel.getBoundingClientRect().top - 8;
@@ -464,16 +491,19 @@ function renderStatsRows() {
   const root = document.querySelector('#stats-rows')!;
   const needle = searchKey(statsQuery);
   const list = sorted(units.filter(unit => (!statsLevel || statsLevel === unit.level) && searchKey(unit.name).includes(needle)));
-  root.innerHTML = list.length ? `<table><thead><tr><th scope="col">Položka</th><th scope="col">Zobrazeno</th><th scope="col">Správně</th><th scope="col">Chybně</th></tr></thead><tbody>
+  root.innerHTML = list.length ? `<table><thead><tr><th scope="col">Položka</th><th scope="col">Zobrazeno</th><th scope="col" title="V hlavních kolech">Správně</th><th scope="col" title="V hlavních kolech">Chybně</th></tr></thead><tbody>
     ${list.map(unit => {
       const item = statsData.get(unit.id) ?? emptyProgress(unit.id);
-      return `<tr><th scope="row"><span class="swatch" style="--swatch:${unit.color}" aria-hidden="true"></span><span>${escape(unit.name)}<small>${primaryLevel[unit.level]}</small></span></th><td>${item.seen}</td><td>${item.correct}</td><td>${item.wrong}</td></tr>`;
+      const quiz = quizPerformance(item);
+      return `<tr><th scope="row"><span class="swatch" style="--swatch:${unit.color}" aria-hidden="true"></span><span>${escape(unit.name)}<small>${primaryLevel[unit.level]}</small></span></th>
+        <td>${item.seen}<small>v kvízech ${quiz.seen}</small><small>Úspěšnost ${accuracyLabel(quiz.accuracy)}<br>(poslední 4: ${accuracyLabel(quiz.recentAccuracy)})</small></td><td>${item.correct}</td><td>${item.wrong}</td></tr>`;
     }).join('')}
   </tbody></table>` : '<p class="empty">Žádná odpovídající položka.</p>';
 }
 
 async function paintStats() {
   statsData = await stats.snapshot();
+  if (screen === 'learn') paintLearnProgress();
   if (!dialog.open) return;
   const total = [...statsData.values()].reduce((sum, row) => ({ correct: sum.correct + row.correct, wrong: sum.wrong + row.wrong, duration: sum.duration + row.durationMs }), { correct: 0, wrong: 0, duration: 0 });
   const answered = total.correct + total.wrong;
@@ -510,13 +540,16 @@ app.addEventListener('click', event => {
       break;
     case 'stats': showStats(); break;
     case 'close-stats': dialog.close(); break;
-    case 'reset-stats':
-      void stats.reset().then(() => {
+    case 'reset-stats': {
+      const reset = stats.reset();
+      if (screen === 'quiz' && game && !game.result) quizAppearance = stats.seenInQuiz(game.current);
+      void reset.then(() => {
         document.querySelector<HTMLDetailsElement>('#reset-stats')!.open = false;
         void paintStats();
         focus('[data-action="close-stats"]');
       });
       break;
+    }
     case 'zoom-in': map?.scale(1.5); break;
     case 'zoom-out': map?.scale(1 / 1.5); break;
     case 'zoom-reset': map?.reset(); break;
@@ -569,6 +602,12 @@ app.addEventListener('click', event => {
       focus(`[data-action="learn-level"][data-value="${value}"]`);
       break;
     case 'learn-unit': openUnit(value); break;
+    case 'learn-performance':
+      learnPerformanceMap = !learnPerformanceMap;
+      render();
+      focus('[data-action="learn-performance"]');
+      if (learnPerformanceMap) void refreshLearnProgress();
+      break;
     case 'close-unit':
       learned = null;
       render();

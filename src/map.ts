@@ -19,6 +19,7 @@ interface MapState {
   tried?: ReadonlySet<string>;
   answer?: 'correct' | 'wrong';
   locked?: boolean;
+  performance?: ReadonlyMap<string, number>;
 }
 
 interface UnitLabel {
@@ -232,6 +233,7 @@ export class TerrainMap {
     const redraw = state.ids.length !== this.state.ids.length || state.ids.some((id, index) => id !== this.state.ids[index]);
     this.state = state;
     this.svg.dataset.view = state.view;
+    this.svg.classList.toggle('performance-map', !!state.performance);
     if (redraw) this.drawChoices();
     else { this.styleChoices(); this.positionAnchors(); }
   }
@@ -293,7 +295,7 @@ export class TerrainMap {
   private makeTarget(id: string) {
     const group = element('g');
     const unit = unitsById.get(id)!;
-    group.style.setProperty('--unit-color', unit.color);
+    group.style.setProperty('--catalog-color', unit.color);
     group.classList.add('map-choice');
     group.dataset.choice = id;
     group.dataset.level = unit.level;
@@ -303,11 +305,15 @@ export class TerrainMap {
 
   private styleChoices() {
     const select = this.canSelect();
+    const performance = this.state.performance;
     const focus = this.focused && this.targets.has(this.focused) ? this.focused : this.state.ids[0];
     this.state.ids.forEach((id, index) => {
       const node = this.targets.get(id);
       if (!node) return;
       const active = this.state.active === id;
+      const accuracy = performance?.get(id);
+      if (performance) node.style.setProperty('--performance-color', accuracy === undefined ? 'var(--performance-unknown)' : `hsl(${accuracy * 1.35} 66% 49%)`);
+      else node.style.removeProperty('--performance-color');
       node.classList.toggle('is-active', active);
       node.classList.toggle('is-tried', this.state.tried?.has(id) ?? false);
       node.classList.toggle('is-correct', active && this.state.answer === 'correct');
@@ -316,7 +322,9 @@ export class TerrainMap {
       if (select) {
         node.setAttribute('tabindex', focus === id ? '0' : '-1');
         node.setAttribute('role', 'button');
-        node.setAttribute('aria-label', this.state.view === 'learn' ? unitsById.get(id)!.name : `Tvar ${index + 1}`);
+        const label = this.state.view === 'learn' ? unitsById.get(id)!.name : `Tvar ${index + 1}`;
+        const progress = accuracy === undefined ? 'bez odpovědí v posledních čtyřech výskytech' : `${accuracy} % za poslední čtyři výskyty`;
+        node.setAttribute('aria-label', performance ? `${label}, ${progress}` : label);
       } else {
         node.removeAttribute('tabindex');
         node.removeAttribute('role');
