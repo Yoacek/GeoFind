@@ -18,7 +18,7 @@ test('one result is recorded per question, including under repeated input', () =
 });
 
 test('exhaustion, reveal, and retry advance without changing the main result', () => {
-  const game = new Game('find', ['a', 'b', 'c'], ['a', 'b'], 0, 1, () => 0);
+  const game = new Game('find', ['a', 'b', 'c'], ['a', 'b'], 0, 1, { random: () => 0 });
   assert.equal(game.answer('c', 90)?.correct, false);
   assert.equal(game.next(), true);
   assert.equal(game.reveal(23)?.correct, false);
@@ -48,7 +48,7 @@ test('identify uses four unique choices even with a one-item branch', () => {
 
 test('visible round IDs follow the question limit and the retry subset', () => {
   const units = ['a', 'b', 'c', 'd'];
-  const game = new Game('find', units, ['a', 'b', 'c'], 2, 1, () => 0);
+  const game = new Game('find', units, ['a', 'b', 'c'], 2, 1, { random: () => 0 });
   assert.deepEqual(game.roundIds, ['b', 'c']);
   game.answer('b', 100);
   game.next();
@@ -56,6 +56,21 @@ test('visible round IDs follow the question limit and the retry subset', () => {
   game.next();
   game.startRetry();
   assert.deepEqual(game.roundIds, ['c']);
+});
+
+test('identify can limit answer options to the questions in each round', () => {
+  const game = new Game('identify', ['a', 'b', 'c', 'd'], ['a', 'b', 'c'], 2, 1, {
+    random: () => 0,
+    roundOptionsOnly: true,
+  });
+  assert.deepEqual([...game.options].sort(), ['b', 'c']);
+  game.answer(game.current, 100);
+  game.next();
+  assert.deepEqual([...game.options].sort(), ['b', 'c']);
+  game.reveal(200);
+  game.next();
+  assert.ok(game.startRetry());
+  assert.deepEqual(game.options, ['c']);
 });
 
 test('catalog coverage, colors, and spherical geometry', () => {

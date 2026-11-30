@@ -25,6 +25,7 @@ export class Game {
   private candidates: readonly string[];
   private attempts: number;
   private random: () => number;
+  private roundOptionsOnly: boolean;
   private index = 0;
   isRetry = false;
   complete = false;
@@ -38,12 +39,13 @@ export class Game {
     pool: readonly string[],
     limit: number,
     attempts: number,
-    random = Math.random,
+    { random = Math.random, roundOptionsOnly = false }: { random?: () => number; roundOptionsOnly?: boolean } = {},
   ) {
     this.mode = mode;
     this.candidates = candidates;
     this.attempts = attempts;
     this.random = random;
+    this.roundOptionsOnly = roundOptionsOnly;
     this.questionPool = new Set(pool);
     this.questions = shuffle([...this.questionPool], this.random).slice(0, limit || undefined);
     if (!this.questions.length) throw new Error('A quiz needs at least one question.');
@@ -60,12 +62,16 @@ export class Game {
   private prepareQuestion() {
     this.result = null;
     this.wrongGuesses = new Set();
-    if (this.mode === 'identify') {
-      const others = this.candidates.filter(id => id !== this.current);
-      const inside = shuffle(others.filter(id => this.questionPool.has(id)), this.random);
-      const outside = shuffle(others.filter(id => !this.questionPool.has(id)), this.random);
-      this.options = shuffle([this.current, ...[...inside, ...outside].slice(0, 3)], this.random);
+    if (this.mode !== 'identify') return;
+    if (this.roundOptionsOnly) {
+      const others = this.questions.filter(id => id !== this.current);
+      this.options = shuffle([this.current, ...shuffle(others, this.random).slice(0, 3)], this.random);
+      return;
     }
+    const others = this.candidates.filter(id => id !== this.current);
+    const inside = shuffle(others.filter(id => this.questionPool.has(id)), this.random);
+    const outside = shuffle(others.filter(id => !this.questionPool.has(id)), this.random);
+    this.options = shuffle([this.current, ...[...inside, ...outside].slice(0, 3)], this.random);
   }
 
   answer(id: string, durationMs: number): Outcome | 'wrong-attempt' | null {

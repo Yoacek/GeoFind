@@ -27,13 +27,14 @@ interface Settings {
   attempts: number;
   retry: boolean;
   roundOnly: boolean;
+  roundOptionsOnly: boolean;
   cityNames: boolean;
 }
 
 function readSettings(): Settings {
   const defaults: Settings = {
     mode: 'find', level: 'term', selectedIds: null, length: 10, attempts: 3,
-    retry: false, roundOnly: false, cityNames: true,
+    retry: false, roundOnly: false, roundOptionsOnly: false, cityNames: true,
   };
   try {
     const value = JSON.parse(localStorage.getItem(settingsKey) ?? '{}');
@@ -47,6 +48,7 @@ function readSettings(): Settings {
       attempts: Number.isInteger(value.attempts) && value.attempts >= 1 && value.attempts <= 5 ? value.attempts : defaults.attempts,
       retry: value.retry === true,
       roundOnly: value.roundOnly === true,
+      roundOptionsOnly: value.roundOptionsOnly === true,
       cityNames: value.cityNames !== false,
     };
   } catch {
@@ -208,6 +210,7 @@ function renderSetup() {
           ${[1, 2, 3, 4, 5].map(num => `<option value="${num}" ${num === settings.attempts ? 'selected' : ''}>${num}</option>`).join('')}
         </select>${icon('chevron')}</span></label>` : ''}
         <label class="check-field"><input type="checkbox" id="round-only" ${settings.roundOnly ? 'checked' : ''} /> Na mapě jen položky z tohoto kola</label>
+        ${settings.mode === 'identify' && settings.roundOnly ? `<label class="check-field round-subsetting"><input type="checkbox" id="round-options-only" ${settings.roundOptionsOnly ? 'checked' : ''} /> Také v možnostech odpovědí</label>` : ''}
         <label class="check-field"><input type="checkbox" id="round-retry" ${settings.retry ? 'checked' : ''} /> Na konci zopakovat chyby</label>
       </div>
     </details>
@@ -392,7 +395,9 @@ function start() {
   if (settings.mode === 'learn') { showLearn(); return; }
   const pool = itemsAt(settings.level, settings.selectedIds);
   if (!pool.length) return;
-  game = new Game(settings.mode, itemsAt(settings.level).map(unit => unit.id), pool.map(unit => unit.id), settings.length, settings.attempts);
+  game = new Game(settings.mode, itemsAt(settings.level).map(unit => unit.id), pool.map(unit => unit.id), settings.length, settings.attempts, {
+    roundOptionsOnly: settings.roundOnly && settings.roundOptionsOnly,
+  });
   screen = 'quiz';
   newQuestion();
 }
@@ -575,6 +580,7 @@ app.addEventListener('change', event => {
     case 'round-attempts': settings.attempts = Number(input.value); break;
     case 'round-retry': settings.retry = (input as HTMLInputElement).checked; break;
     case 'round-only': settings.roundOnly = (input as HTMLInputElement).checked; break;
+    case 'round-options-only': settings.roundOptionsOnly = (input as HTMLInputElement).checked; break;
     case 'stats-level': statsLevel = input.value as Level | ''; renderStatsRows(); return;
     default: return;
   }
