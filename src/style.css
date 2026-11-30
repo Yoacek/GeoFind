@@ -135,7 +135,7 @@ html, body, #app { width: 100%; height: 100%; overflow: hidden; }
 .map-choice[data-level='province'] .choice-stroke, .map-choice[data-level='subprovince'] .choice-stroke { stroke: #e3f2d5; stroke-width: 2.2; }
 .map-choice[data-level='term'] .choice-fill { fill: color-mix(in srgb, var(--unit-color) 60%, #37473c); }
 .terrain[data-view='identify'] .map-choice:not(.is-active) { opacity: .29; }
-.terrain[data-view] .map-choice.is-completed { opacity: .16; filter: saturate(.35); }
+.terrain[data-view] .map-choice.is-completed { --unit-color: color-mix(in srgb, var(--catalog-color) 35%, #535b57); opacity: .16; }
 .map-choice.is-tried .choice-fill { fill: #b3403864; stroke: #422018; }
 .map-choice.is-tried .choice-stroke { stroke: var(--bad); stroke-dasharray: 5 4; }
 .map-choice.is-active .choice-fill { stroke: #102319; stroke-width: 6; fill: color-mix(in srgb, var(--unit-color) 72%, #b2d99c); }
@@ -155,8 +155,8 @@ html, body, #app { width: 100%; height: 100%; overflow: hidden; }
 
 .panel { position: fixed; z-index: 2; inset: 0 16px 0 auto; margin-block: auto; width: clamp(308px, 28vw, 376px); height: fit-content; max-height: calc(100% - 2 * (max(16px, env(safe-area-inset-top)) + 71px)); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #586c5c var(--panel); min-width: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); box-shadow: 0 14px 30px #03080524; }
 .panel-body, .panel-top { padding: 20px; }
-.panel.advancing::after { content: ''; position: absolute; inset: 0; border: 2px solid var(--advance-color, #90e875); border-radius: inherit; clip-path: inset(calc(100% * (1 - var(--advance-progress, 0))) 0 0); pointer-events: none; }
-.panel.advancing-wrong { --advance-color: #ff8575; }
+.advance-outline { position: absolute; inset: 0; border: 2px solid #90e875; border-radius: inherit; pointer-events: none; }
+.advance-outline-wrong { border-color: #ff8575; }
 .panel h2 { font-size: 1.55rem; line-height: 1.13; }
 .mode-buttons { display: grid; gap: 7px; margin-top: 13px; }
 .mode-button {

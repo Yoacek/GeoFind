@@ -100,7 +100,8 @@ let timeStarted: number | null = null;
 let timeAccumulated = 0;
 let feedbackStarted: number | null = null;
 let feedbackElapsed = 0;
-let feedbackFrame = 0;
+let feedbackTimer = 0;
+let feedbackAnimation: Animation | undefined;
 const wrongAnswerMinimum = 2000;
 
 const delayFormatter = new Intl.NumberFormat('cs', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -311,7 +312,7 @@ function renderQuiz() {
     ${!result && session.mode === 'find' ? `<p class="attempts">Zbývá pokusů <strong>${session.attemptsLeft}</strong></p>` : ''}
     ${result ? `<button type="button" class="button ${result.correct ? 'button-primary' : 'button-wrong-next'} full" data-action="next" ${result.correct ? '' : 'disabled'}>${session.number === session.total ? 'Zobrazit výsledek' : 'Další otázka'}</button>` :
       `<button type="button" class="button button-quiet reveal" data-action="reveal">${icon('eye')} Ukázat řešení</button>`}
-  </div>`;
+  </div>${result ? `<div class="advance-outline${result.correct ? '' : ' advance-outline-wrong'}" aria-hidden="true" hidden></div>` : ''}`;
 }
 
 function renderResults() {
@@ -455,57 +456,53 @@ function quizPaused() {
 }
 
 function resetAdvance() {
-  cancelAnimationFrame(feedbackFrame);
-  feedbackFrame = 0;
+  clearTimeout(feedbackTimer);
+  feedbackTimer = 0;
+  feedbackAnimation?.cancel();
+  feedbackAnimation = undefined;
   feedbackStarted = null;
   feedbackElapsed = 0;
-  panel.classList.remove('advancing', 'advancing-wrong');
-  panel.style.removeProperty('--advance-progress');
 }
 
 function syncAdvance() {
   const result = game?.result;
   if (screen !== 'quiz' || !result || (result.correct && !settings.autoAdvance)) {
     resetAdvance();
+    const outline = panel.querySelector<HTMLElement>('.advance-outline');
+    if (outline) outline.hidden = true;
     return;
   }
-  panel.classList.toggle('advancing', !result.correct || settings.advanceDelay >= 1000);
-  panel.classList.toggle('advancing-wrong', !result.correct);
-  if (quizPaused()) {
-    cancelAnimationFrame(feedbackFrame);
-    feedbackFrame = 0;
-    if (feedbackStarted !== null) feedbackElapsed += performance.now() - feedbackStarted;
-    feedbackStarted = null;
-    return;
-  }
-  if (feedbackFrame) return;
-  feedbackStarted = performance.now();
-  feedbackFrame = requestAnimationFrame(tickAdvance);
-}
+  clearTimeout(feedbackTimer);
+  if (feedbackStarted !== null) feedbackElapsed += performance.now() - feedbackStarted;
+  feedbackStarted = null;
 
-function tickAdvance(now: number) {
-  feedbackFrame = 0;
-  const elapsed = feedbackElapsed + Math.max(0, now - feedbackStarted!);
-  const wrong = game?.result?.correct === false;
+  const wrong = !result.correct;
   const delay = wrong ? Math.max(wrongAnswerMinimum, settings.autoAdvance ? settings.advanceDelay : 0) : settings.advanceDelay;
-  if (wrong && elapsed >= wrongAnswerMinimum) {
+  if (wrong && feedbackElapsed >= wrongAnswerMinimum) {
     const next = panel.querySelector<HTMLButtonElement>('[data-action="next"]');
     if (next) next.disabled = false;
   }
-  if (elapsed >= delay && settings.autoAdvance) {
+  const paused = quizPaused();
+  if (!paused && feedbackElapsed >= delay && settings.autoAdvance) {
     advanceQuestion();
     return;
   }
-  if (delay >= 1000) {
-    const fillDuration = delay - 200;
-    panel.style.setProperty('--advance-progress', String(Math.min(1, elapsed / fillDuration)));
+  const outline = panel.querySelector<HTMLElement>('.advance-outline');
+  feedbackAnimation?.cancel();
+  feedbackAnimation = undefined;
+  if (outline) {
+    outline.hidden = delay < 1000;
+    if (!outline.hidden) {
+      const duration = delay - 200;
+      feedbackAnimation = outline.animate([{ clipPath: 'inset(100% 0 0)' }, { clipPath: 'inset(0% 0 0)' }], { duration, fill: 'both' });
+      if (paused) feedbackAnimation.pause();
+      feedbackAnimation.currentTime = Math.min(feedbackElapsed, duration);
+    }
   }
-  if (elapsed >= delay) {
-    feedbackElapsed = elapsed;
-    feedbackStarted = null;
-    return;
-  }
-  feedbackFrame = requestAnimationFrame(tickAdvance);
+  if (paused || feedbackElapsed >= delay) return;
+  feedbackStarted = performance.now();
+  const deadline = wrong && feedbackElapsed < wrongAnswerMinimum ? wrongAnswerMinimum : delay;
+  feedbackTimer = window.setTimeout(syncAdvance, Math.ceil(deadline - feedbackElapsed));
 }
 
 function advanceQuestion() {

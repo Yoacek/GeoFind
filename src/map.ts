@@ -32,11 +32,11 @@ interface UnitLabel {
   fit?: { scale: number; inside: boolean };
 }
 
-function fitsLabel(label: UnitLabel, width: number, scale: number) {
+function fitsLabel(label: UnitLabel, width: number, zoomLevel: number, fittedScale: number) {
   const { shape } = label;
-  if (!shape) return scale >= 4;
+  if (!shape) return zoomLevel >= 4;
   // Reuse the containment check while panning and between small zoom changes.
-  const step = Math.floor(scale * 4) / 4;
+  const step = Math.floor(zoomLevel * 4) / 4 * fittedScale;
   if (label.fit?.scale === step) return label.fit.inside;
   const [x, y] = label.xy;
   const halfWidth = (width / 2 + 3) / step;
@@ -80,8 +80,11 @@ export class TerrainMap {
   private names = element('g');
   private nameAnchors: UnitLabel[] = [];
   private frame = { left: 0, top: 0, right: 1, bottom: 1 };
-  private projection = geoConicConformal().parallels([49, 51]).rotate([-15.5, 0]);
+  // Keep the paths in a fixed coordinate system so panel resizing only changes the viewport transform.
+  private projection = geoConicConformal().parallels([49, 51]).rotate([-15.5, 0]).scale(10000).translate([0, 0]);
   private path = geoPath(this.projection);
+  private outlineBounds: [[number, number], [number, number]];
+  private fit = zoomIdentity;
   private transform = zoomIdentity;
   private behavior: ZoomBehavior<SVGSVGElement, unknown>;
   private selection: Selection<SVGSVGElement, unknown, null, undefined>;
@@ -90,10 +93,12 @@ export class TerrainMap {
   private state: MapState = { ids: [], view: 'atlas' };
   private targets = new Map<string, SVGGElement>();
   private anchors: { node: SVGGElement; xy: [number, number] }[] = [];
+  private anchorScale = NaN;
   private focused: string | undefined;
   private raised?: { node: SVGGElement; layer: SVGGElement; next: Element | null };
 
   constructor(mount: HTMLElement, private data: MapData, onSelect: (id: string) => void) {
+    this.outlineBounds = this.path.bounds(data.outline);
     this.svg.classList.add('terrain');
     this.svg.setAttribute('role', 'group');
     this.svg.setAttribute('aria-label', 'Interaktivní mapa Česka');
@@ -115,7 +120,8 @@ export class TerrainMap {
       .filter(event => !event.button && (!event.ctrlKey || event.type === 'wheel'))
       .on('zoom', event => {
         this.transform = event.transform as ZoomTransform;
-        this.world.setAttribute('transform', this.transform.toString());
+        const view = this.transform.translate(this.fit.x, this.fit.y).scale(this.fit.k);
+        this.world.setAttribute('transform', view.toString());
         this.positionAnchors();
       });
     this.selection.call(this.behavior).on('dblclick.zoom', null);
@@ -146,12 +152,14 @@ export class TerrainMap {
       if (!id) return;
       this.focused = id;
       this.styleChoices();
-      const [x, y] = this.transform.apply(this.projection(this.data.labels[id])!);
+      const [x, y] = this.transform.apply(this.fit.apply(this.projection(this.data.labels[id])!));
       const { left, right, top, bottom } = this.frame;
       if (event.target instanceof SVGElement && event.target.matches(':focus-visible') &&
         (x < left || x > right || y < top || y > bottom)) this.focus(id);
     });
 
+    this.drawLand();
+    this.drawChoices();
     const observer = new ResizeObserver(() => this.refreshLayout());
     observer.observe(mount);
     observer.observe(document.querySelector('#panel')!);
@@ -171,22 +179,23 @@ export class TerrainMap {
     };
     if (this.width === width && this.height === height && Object.entries(frame).every(([key, value]) => this.frame[key as keyof typeof frame] === value)) return;
     const sameViewport = this.width === width && this.height === height;
-    const previousScale = this.projection.scale();
-    const previousOrigin = this.projection.translate();
+    const oldFit = this.fit;
     this.frame = frame;
     this.width = width;
     this.height = height;
     this.svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
     this.behavior.translateExtent([[-width, -height], [width * 2, height * 2]]);
-    this.projection.fitExtent([[frame.left, frame.top], [frame.right, frame.bottom]], this.data.outline);
-    this.drawLand();
-    this.drawChoices();
+    const [[x0, y0], [x1, y1]] = this.outlineBounds;
+    const fittedScale = Math.min((frame.right - frame.left) / (x1 - x0), (frame.bottom - frame.top) / (y1 - y0));
+    this.fit = zoomIdentity.translate(
+      (frame.left + frame.right - fittedScale * (x0 + x1)) / 2,
+      (frame.top + frame.bottom - fittedScale * (y0 + y1)) / 2,
+    ).scale(fittedScale);
     if (sameViewport && (this.state.view === 'identify' || this.state.view === 'find')) {
       // Keep the current map position when feedback changes the height of the quiz panel.
-      const scale = this.transform.k * previousScale / this.projection.scale();
-      const [originX, originY] = this.transform.apply(previousOrigin);
-      const [nextX, nextY] = this.projection.translate();
-      this.selection.call(this.behavior.transform, zoomIdentity.translate(originX - nextX * scale, originY - nextY * scale).scale(scale));
+      const scale = this.transform.k * oldFit.k / this.fit.k;
+      const [originX, originY] = this.transform.apply([oldFit.x, oldFit.y]);
+      this.selection.call(this.behavior.transform, zoomIdentity.translate(originX - this.fit.x * scale, originY - this.fit.y * scale).scale(scale));
     } else if (this.state.active && (this.state.view === 'identify' || this.state.answer === 'wrong')) {
       this.focus(this.state.active);
     } else this.reset();
@@ -281,6 +290,7 @@ export class TerrainMap {
       const position = node.dataset.coordinates!.split(',').map(Number) as [number, number];
       return { node, xy: this.projection(position)! };
     });
+    this.anchorScale = NaN;
     this.names.replaceChildren();
     this.nameAnchors = this.state.ids.map(id => {
       const node = element('text');
@@ -349,8 +359,12 @@ export class TerrainMap {
   }
 
   private positionAnchors() {
-    for (const { node, xy: [x, y] } of this.anchors) {
-      node.setAttribute('transform', `translate(${x},${y}) scale(${1 / this.transform.k})`);
+    const scale = this.transform.k * this.fit.k;
+    if (this.anchorScale !== scale) {
+      for (const { node, xy: [x, y] } of this.anchors) {
+        node.setAttribute('transform', `translate(${x},${y}) scale(${1 / scale})`);
+      }
+      this.anchorScale = scale;
     }
     const visible = this.state.view === 'learn' && this.transform.k >= 3.25;
     this.names.style.visibility = visible ? 'visible' : 'hidden';
@@ -361,16 +375,16 @@ export class TerrainMap {
     for (const label of anchors) {
       const { node, xy, shape } = label;
       const width = label.width ??= node.getComputedTextLength();
-      const [x, y] = this.transform.apply(xy);
+      const [x, y] = this.transform.apply(this.fit.apply(xy));
       const offset = shape ? 0 : -16;
       const baseline = y + offset;
       const hidden = x < -width || x > this.width + width || baseline < 0 || baseline > this.height ||
         occupied.some(other => Math.abs(baseline - other.y) < 17 && Math.abs(x - other.x) < (width + other.width) / 2 + 5) ||
-        !fitsLabel(label, width, this.transform.k);
+        !fitsLabel(label, width, this.transform.k, this.fit.k);
       node.style.display = hidden ? 'none' : '';
       if (hidden) continue;
       occupied.push({ x, y: baseline, width });
-      node.setAttribute('transform', `translate(${xy}) scale(${1 / this.transform.k}) translate(0,${offset})`);
+      node.setAttribute('transform', `translate(${xy}) scale(${1 / scale}) translate(0,${offset})`);
     }
   }
 
@@ -401,7 +415,9 @@ export class TerrainMap {
   focus(id: string, animate = false) {
     const geometry = this.data.units[id];
     if (!geometry || this.width <= 1) return;
-    const [[x0, y0], [x1, y1]] = this.path.bounds(geometry);
+    const [start, end] = this.path.bounds(geometry);
+    const [x0, y0] = this.fit.apply(start);
+    const [x1, y1] = this.fit.apply(end);
     const { left, top, right, bottom } = this.frame;
     const scale = Math.max(1, Math.min(7, 0.6 / Math.max((x1 - x0) / (right - left), (y1 - y0) / (bottom - top), 0.09)));
     const target = zoomIdentity.translate((left + right) / 2, (top + bottom) / 2)
