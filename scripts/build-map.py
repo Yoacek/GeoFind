@@ -254,7 +254,21 @@ def build_geometries(entries, features):
 
     outline = union_all([dissolve('SOUSTAVA', source_branch(e['name']))
                          for e in lookup.values() if e['level'] == 'subprovince'])
-    return {'outline': compact(outline), 'areas': base_areas, 'units': output}
+    return {'outline': compact(outline), 'areas': base_areas, 'units': output, 'labels': label_positions(output)}
+
+
+def label_positions(units):
+    from shapely.ops import polylabel
+    positions = {}
+    for unit_id, geometry in units.items():
+        feature = shape(geometry)
+        if feature.geom_type == 'Point':
+            positions[unit_id] = geometry['coordinates']
+            continue
+        polygon = max(parts(feature), key=lambda part: part.area)
+        anchor = polylabel(polygon, tolerance=0.001)
+        positions[unit_id] = [round(anchor.x, 5), round(anchor.y, 5)]
+    return positions
 
 
 def source_branch(name):

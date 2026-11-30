@@ -22,20 +22,22 @@ const settingsKey = 'geofind.settings.v1';
 interface Settings {
   mode: Mode;
   level: Level;
-  branch: string;
+  selectedIds: string[] | null;
   length: number;
   attempts: number;
   retry: boolean;
 }
 
 function readSettings(): Settings {
-  const defaults: Settings = { mode: 'find', level: 'term', branch: '', length: 10, attempts: 3, retry: false };
+  const defaults: Settings = { mode: 'find', level: 'term', selectedIds: null, length: 10, attempts: 3, retry: false };
   try {
     const value = JSON.parse(localStorage.getItem(settingsKey) ?? '{}');
     return {
       mode: Object.hasOwn(modes, value.mode) ? value.mode : defaults.mode,
       level: levelOrder.includes(value.level) ? value.level : defaults.level,
-      branch: unitsById.has(value.branch) ? value.branch : '',
+      selectedIds: Array.isArray(value.selectedIds)
+        ? value.selectedIds.filter((id: string) => unitsById.get(id)?.level === value.level)
+        : unitsById.has(value.branch) ? units.filter(unit => unit.level === value.level && inBranch(unit, value.branch)).map(unit => unit.id) : null,
       length: [0, 10, 20].includes(value.length) ? value.length : defaults.length,
       attempts: Number.isInteger(value.attempts) && value.attempts >= 1 && value.attempts <= 5 ? value.attempts : defaults.attempts,
       retry: value.retry === true,
@@ -54,7 +56,7 @@ let mapFailed = false;
 let game: Game | null = null;
 let learned: string | null = null;
 let learnLevel = settings.level;
-let learnBranch = '';
+let learnSelection: string[] | null = null;
 let learnQuery = '';
 let wrongChoice: string | undefined;
 let statsData = new Map<string, UnitProgress>();
@@ -68,22 +70,18 @@ const app = document.querySelector<HTMLDivElement>('#app')!;
 app.innerHTML = `
   <header class="topbar">
     <div class="topbar-inner">
-      <button type="button" class="brand" data-action="home" aria-label="GeoFind, úvodní obrazovka">
-        <img src="/geofind.svg" alt="" width="36" height="36" /> <span>GeoFind</span>
-      </button>
+      <h1><button type="button" class="brand" data-action="home" aria-label="GeoFind, geomorfologie Česka, úvodní obrazovka">
+        <img src="/geofind.svg" alt="" width="36" height="36" /> <span>GeoFind</span> <span class="subject">Geomorfologie Česka</span>
+      </button></h1>
       <button type="button" class="button button-quiet stats-trigger" data-action="stats">${icon('stats')} Statistiky</button>
     </div>
   </header>
   <main class="main">
-    <div class="page-heading">
-      <h1>Geomorfologie Česka</h1>
-      <p>Procvičuj členění české krajiny na mapě.</p>
-    </div>
+
     <div class="workspace" data-screen="setup">
       <section class="map-card" aria-label="Mapa Česká republika">
         <div class="map-shell">
           <div id="map-canvas"><p class="map-loading" role="status">Načítám mapu…</p></div>
-          <div class="map-caption" id="map-caption">${icon('map')} <span>Česko</span></div>
           <div class="map-tools" aria-label="Přiblížení mapy">
             <button class="map-tool" type="button" data-action="zoom-in" aria-label="Přiblížit" title="Přiblížit">${icon('plus')}</button>
             <button class="map-tool" type="button" data-action="zoom-out" aria-label="Oddálit" title="Oddálit">${icon('minus')}</button>
@@ -93,7 +91,6 @@ app.innerHTML = `
             <a href="${dataSource}" target="_blank" rel="noopener" class="attribution">AOPK ČR · CC BY 4.0</a>
           </div>
         </div>
-        <div id="map-footer" class="map-footer"></div>
       </section>
       <aside id="panel" class="panel" aria-label="Ovládání GeoFind"></aside>
     </div>
@@ -116,10 +113,9 @@ const panel = document.querySelector<HTMLElement>('#panel')!;
 const workspace = document.querySelector<HTMLElement>('.workspace')!;
 const dialog = document.querySelector<HTMLDialogElement>('#stats')!;
 const mapCanvas = document.querySelector<HTMLElement>('#map-canvas')!;
-const mapFooter = document.querySelector<HTMLElement>('#map-footer')!;
 
 const escape = (value: string) => value.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
-const itemsAt = (level: Level, branch = '') => units.filter(unit => unit.level === level && inBranch(unit, branch));
+const itemsAt = (level: Level, selection: string[] | null = null) => units.filter(unit => unit.level === level && (!selection || selection.includes(unit.id)));
 const timeLabel = (ms: number) => {
   const seconds = Math.floor(ms / 1000);
   return seconds >= 60 ? `${Math.floor(seconds / 60)} min ${seconds % 60} s` : `${seconds} s`;
@@ -135,14 +131,43 @@ function rememberSettings() {
   try { localStorage.setItem(settingsKey, JSON.stringify(settings)); } catch { /* Settings are still available in this tab. */ }
 }
 
-function branchSelect(level: Level, selected: string, id: string) {
-  const target = itemsAt(level);
-  const branches = units.filter(unit => unit.level !== level && target.some(item => inBranch(item, unit.id)));
-  if (!branches.length) return '';
-  return `<label class="field branch-field"><span>Větev</span><span class="select-field">
-    <select id="${id}"><option value="">Celé Česko</option>${branches.map(branch =>
-      `<option value="${branch.id}" ${branch.id === selected ? 'selected' : ''}>${escape(branch.name)}</option>`).join('')}
-    </select>${icon('chevron')}</span></label>`;
+function branchMembers(level: Level, branch: Unit) {
+  return itemsAt(level).filter(unit => inBranch(unit, branch.id));
+}
+
+function branchSelect(level: Level, selected: string[] | null, id: string) {
+  const all = itemsAt(level);
+  const active = itemsAt(level, selected);
+  const branches = level === 'province' ? all : units.filter(unit =>
+    levelOrder.indexOf(unit.level) < levelOrder.indexOf(level) && branchMembers(level, unit).length);
+  const summary = active.length === all.length ? 'Celé Česko' : active.length ? `Vybráno ${active.length} z ${all.length}` : 'Žádná větev';
+  return `<details class="branch-picker" id="${id}"><summary>Větve <strong>${summary}</strong>${icon('chevron')}</summary>
+    <div class="branch-actions"><button type="button" data-action="branches-all">Zaškrtnout vše</button><button type="button" data-action="branches-none">Odškrtnout vše</button></div>
+    <div class="branch-list">${branches.map(branch => {
+      const members = branchMembers(level, branch);
+      const count = members.filter(unit => !selected || selected.includes(unit.id)).length;
+      return `<label style="--depth:${ancestors(branch).length}"><input type="checkbox" data-branch="${branch.id}" ${count === members.length ? 'checked' : ''} ${count && count < members.length ? 'data-partial' : ''}> ${escape(branch.name)}</label>`;
+    }).join('')}</div></details>`;
+}
+
+function updateBranches(selected: string[] | null, branch?: string) {
+  const learning = screen === 'learn';
+  const picker = panel.querySelector<HTMLDetailsElement>('.branch-picker')!;
+  const scroll = picker.querySelector('.branch-list')!.scrollTop;
+  const panelScroll = panel.scrollTop;
+  if (learning) {
+    learnSelection = selected;
+    settings.level = learnLevel;
+    if (learned && selected && !selected.includes(learned)) learned = null;
+  }
+  settings.selectedIds = selected;
+  rememberSettings();
+  render();
+  const updated = panel.querySelector<HTMLDetailsElement>('.branch-picker')!;
+  updated.open = true;
+  updated.querySelector('.branch-list')!.scrollTop = scroll;
+  panel.scrollTop = panelScroll;
+  focus(branch ? `[data-branch="${branch}"]` : `[data-action="branches-${selected ? 'none' : 'all'}"]`);
 }
 
 function levelButtons(selected: Level, action: string) {
@@ -151,7 +176,7 @@ function levelButtons(selected: Level, action: string) {
 }
 
 function renderSetup() {
-  const available = itemsAt(settings.level, settings.branch).length;
+  const available = itemsAt(settings.level, settings.selectedIds).length;
   const count = settings.length ? Math.min(settings.length, available) : available;
   return `<div class="panel-body setup-panel">
     <h2>Vyber režim</h2>
@@ -163,7 +188,7 @@ function renderSetup() {
     <div class="setup-options">
       <p class="field-label">Úroveň členění</p>
       ${levelButtons(settings.level, 'quiz-level')}
-      ${branchSelect(settings.level, settings.branch, 'quiz-branch')}
+      ${branchSelect(settings.level, settings.selectedIds, 'quiz-branch')}
     </div>
     <details class="round-settings" id="round-settings" ${advancedOpen ? 'open' : ''}>
       <summary>${icon('settings')} <span>Nastavení kola</span> ${icon('chevron')}</summary>
@@ -238,7 +263,7 @@ function renderResults() {
 
 function learnItems() {
   const needle = searchKey(learnQuery);
-  return sorted(needle ? units.filter(unit => searchKey(unit.name).includes(needle)) : itemsAt(learnLevel, learnBranch));
+  return sorted(itemsAt(learnLevel, learnSelection).filter(unit => searchKey(unit.name).includes(needle)));
 }
 
 function renderLearnList() {
@@ -262,7 +287,7 @@ function renderLearn() {
   return `<div class="panel-top learn-top"><button class="text-button" type="button" data-action="home">Zpět k nastavení</button><h2 id="learn-title" tabindex="-1">Učení</h2></div>
     <div class="panel-body learn-body">
       <label class="search-field">${icon('search')}<input id="learn-search" type="search" placeholder="Najít pojem…" aria-label="Vyhledat pojem" value="${escape(learnQuery)}" /></label>
-      <div class="learn-filters">${levelButtons(learnLevel, 'learn-level')}${branchSelect(learnLevel, learnBranch, 'learn-branch')}</div>
+      <div class="learn-filters">${levelButtons(learnLevel, 'learn-level')}${branchSelect(learnLevel, learnSelection, 'learn-branch')}</div>
       ${unit ? `<article class="unit-detail" style="--swatch:${unit.color}">
         <div class="detail-top"><span>${primaryLevel[unit.level]}</span><button class="icon-button detail-close" type="button" data-action="close-unit" aria-label="Zavřít detail">${icon('close')}</button></div>
         <h3 id="unit-name" tabindex="-1">${escape(unit.name)}</h3>
@@ -277,22 +302,17 @@ function renderLearn() {
 }
 
 function renderMap() {
-  const title = document.querySelector('#map-caption span')!;
   const quiz = screen === 'quiz' && game;
-  title.textContent = quiz ? levels[settings.level] : screen === 'learn' ? levels[learnLevel] : 'Česko';
   if (quiz) {
     const answer = quiz.result ? quiz.result.correct ? 'correct' : 'wrong' : undefined;
-    const candidates = quiz.mode === 'identify' ? [quiz.current] : itemsAt(settings.level).map(unit => unit.id);
+    const candidates = itemsAt(settings.level, settings.selectedIds).map(unit => unit.id);
     map?.render({ ids: candidates, view: quiz.mode, active: quiz.mode === 'identify' || quiz.result ? quiz.current : undefined, tried: quiz.wrongGuesses, answer, locked: !!quiz.result });
-    mapFooter.innerHTML = `<span>${icon(modes[quiz.mode].icon)} ${modes[quiz.mode].label}</span><span>${escape(settings.branch ? unitsById.get(settings.branch)!.name : 'Celé Česko')}</span>`;
   } else if (screen === 'learn') {
-    const candidates = new Set(itemsAt(learnLevel, learnBranch).map(unit => unit.id));
+    const candidates = new Set(itemsAt(learnLevel, learnSelection).map(unit => unit.id));
     if (learned) candidates.add(learned);
     map?.render({ ids: [...candidates], view: 'learn', active: learned ?? undefined });
-    mapFooter.innerHTML = `<span>${icon('book')} Učení</span><span>${learnItems().length} položek</span>`;
   } else {
-    map?.render({ ids: [], view: 'atlas' });
-    mapFooter.innerHTML = `<span>${icon('layers')} Geomorfologické oblasti</span><span>${units.length} položek učiva</span>`;
+    map?.render({ ids: itemsAt(settings.level, settings.selectedIds).map(unit => unit.id), view: 'atlas' });
   }
 }
 
@@ -300,6 +320,7 @@ function render() {
   workspace.dataset.screen = screen;
   document.body.dataset.screen = screen;
   panel.innerHTML = screen === 'setup' ? renderSetup() : screen === 'quiz' ? renderQuiz() : screen === 'learn' ? renderLearn() : renderResults();
+  panel.querySelectorAll<HTMLInputElement>('input[data-partial]').forEach(input => { input.indeterminate = true; });
   const details = panel.querySelector<HTMLDetailsElement>('#round-settings');
   details?.addEventListener('toggle', () => { advancedOpen = details.open; });
   if (screen === 'learn') {
@@ -314,7 +335,7 @@ function focus(selector: string) {
 }
 
 function startOfScreen() {
-  if (matchMedia('(max-width: 830px)').matches) window.scrollTo(0, 0);
+  panel.scrollTop = 0;
 }
 
 function elapsed() {
@@ -347,7 +368,7 @@ function showLearn() {
   if (!map) return;
   screen = 'learn';
   learnLevel = settings.level;
-  learnBranch = settings.branch;
+  learnSelection = settings.selectedIds;
   learned = null;
   learnQuery = '';
   syncClock();
@@ -360,7 +381,7 @@ function showLearn() {
 function start() {
   if (!map) return;
   if (settings.mode === 'learn') { showLearn(); return; }
-  const pool = itemsAt(settings.level, settings.branch);
+  const pool = itemsAt(settings.level, settings.selectedIds);
   if (!pool.length) return;
   game = new Game(settings.mode, itemsAt(settings.level).map(unit => unit.id), pool.map(unit => unit.id), settings.length, settings.attempts);
   screen = 'quiz';
@@ -397,14 +418,17 @@ function openUnit(id: string) {
   const unit = unitsById.get(id);
   if (learned === id || !unit) return;
   learned = id;
-  if (unit.level !== learnLevel || !inBranch(unit, learnBranch)) {
+  if (unit.level !== learnLevel || (learnSelection !== null && !learnSelection.includes(id))) {
     learnLevel = unit.level;
-    learnBranch = '';
+    learnSelection = null;
   }
   stats.seen(id);
   render();
   map?.focus(id);
-  if (matchMedia('(max-width: 830px)').matches) mapCanvas.scrollIntoView({ block: 'start' });
+  const detail = panel.querySelector<HTMLElement>('.unit-detail');
+  if (detail && detail.getBoundingClientRect().bottom > panel.getBoundingClientRect().bottom) {
+    panel.scrollTop += detail.getBoundingClientRect().top - panel.getBoundingClientRect().top - 8;
+  }
   focus('#unit-name');
 }
 
@@ -477,11 +501,13 @@ app.addEventListener('click', event => {
       break;
     case 'quiz-level':
       settings.level = value as Level;
-      settings.branch = '';
+      settings.selectedIds = null;
       rememberSettings();
       render();
       focus(`[data-action="quiz-level"][data-value="${value}"]`);
       break;
+    case 'branches-all': updateBranches(null); break;
+    case 'branches-none': updateBranches([]); break;
     case 'start': start(); break;
     case 'answer': answer(value); break;
     case 'reveal': {
@@ -499,7 +525,10 @@ app.addEventListener('click', event => {
     case 'learn-level':
       learnLevel = value as Level;
       learnQuery = '';
-      learnBranch = '';
+      learnSelection = null;
+      settings.level = learnLevel;
+      settings.selectedIds = null;
+      rememberSettings();
       learned = null;
       render();
       map?.reset();
@@ -517,19 +546,21 @@ app.addEventListener('click', event => {
 
 app.addEventListener('change', event => {
   const input = event.target as HTMLInputElement | HTMLSelectElement;
+  if (input instanceof HTMLInputElement && input.dataset.branch) {
+    const level = screen === 'learn' ? learnLevel : settings.level;
+    const selected = new Set(itemsAt(level, screen === 'learn' ? learnSelection : settings.selectedIds).map(unit => unit.id));
+    const branch = unitsById.get(input.dataset.branch)!;
+    for (const unit of branchMembers(level, branch)) {
+      if (input.checked) selected.add(unit.id);
+      else selected.delete(unit.id);
+    }
+    updateBranches(selected.size === itemsAt(level).length ? null : [...selected], branch.id);
+    return;
+  }
   switch (input.id) {
-    case 'quiz-branch': settings.branch = input.value; break;
     case 'round-length': settings.length = Number(input.value); break;
     case 'round-attempts': settings.attempts = Number(input.value); break;
     case 'round-retry': settings.retry = (input as HTMLInputElement).checked; break;
-    case 'learn-branch':
-      learnBranch = input.value;
-      learnQuery = '';
-      learned = null;
-      render();
-      map?.reset();
-      focus('#learn-branch');
-      return;
     case 'stats-level': statsLevel = input.value as Level | ''; renderStatsRows(); return;
     default: return;
   }
@@ -571,6 +602,5 @@ async function loadMap() {
   }
 }
 
-if (!itemsAt(settings.level, settings.branch).length) settings.branch = '';
 render();
 void loadMap();

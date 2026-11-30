@@ -20,7 +20,18 @@ export const levels: Record<Level, string> = {
   term: 'Pojmy',
 };
 
-export const units = rows as Unit[];
+const groupColors: Record<string, string> = {
+  'ceska-vysocina': '#80a66b', 'stredoevropska-nizina': '#c4bdad',
+  'zapadni-karpaty': '#719fce', 'zapadopanonska-panev': '#d6b471',
+  'sumavska-soustava': '#b476b7', 'ceskomoravska-soustava': '#d3c76a',
+  'krusnohorska-soustava': '#8593c6', 'krkonossko-jesenicka-soustava': '#d67d81',
+  'poberounska-soustava': '#b78a5d', 'ceska-tabule': '#82a75e',
+  'stredopolske-niziny': '#bec4be', 'vnekarpatske-snizeniny': '#74a6da',
+  'vnejsi-zapadni-karpaty': '#69b6ad', 'videnska-panev': '#bacd7c',
+};
+export const units: Unit[] = (rows as Unit[]).map(unit => ({
+  ...unit, color: groupColors[unit.id] ?? unit.color,
+}));
 export const unitsById = new Map(units.map(unit => [unit.id, unit]));
 
 export function ancestors(unit: Unit): Unit[] {

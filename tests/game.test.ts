@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { geoArea, geoBounds } from 'd3-geo';
+import { geoArea, geoBounds, geoContains } from 'd3-geo';
 import { Game } from '../src/game.ts';
 
 test('one result is recorded per question, including under repeated input', () => {
@@ -58,6 +58,7 @@ test('catalog coverage, colors, and spherical geometry', () => {
     assert.match(unit.color, /^#[a-f0-9]{6}$/, unit.name);
     const geometry = map.units[unit.id];
     assert.ok(geometry, unit.name);
+    assert.ok(geoContains(geometry, map.labels[unit.id]), `Popisek mimo jednotku: ${unit.name}`);
     const [[west, south], [east, north]] = geoBounds(geometry);
     assert.ok(west >= 12 && east <= 19 && south >= 48.4 && north <= 51.2, unit.name);
     if (geometry.type !== 'Point') assert.ok(geoArea(geometry) > 0 && geoArea(geometry) < 0.005, unit.name);
