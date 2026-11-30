@@ -1,0 +1,576 @@
+import '@fontsource-variable/bricolage-grotesque';
+import '@fontsource-variable/atkinson-hyperlegible-next';
+import './style.css';
+import { ancestors, inBranch, levels, searchKey, units, unitsById, type Level, type Unit } from './catalog';
+import { Game, type Mode, type Outcome } from './game';
+import { icon } from './icons';
+import { TerrainMap, type MapData } from './map';
+import mapUrl from './data/map.json?url';
+import { emptyProgress, Progress, type UnitProgress } from './progress';
+
+const modes = {
+  find: { label: 'Najdi na mapě', description: 'Vyber správné místo podle názvu', icon: 'target' },
+  identify: { label: 'Poznej zobrazené', description: 'Pojmenuj zvýrazněný tvar', icon: 'scan' },
+  learn: { label: 'Učení', description: 'Procházej mapu a učivo', icon: 'book' },
+} as const;
+
+const levelOrder = Object.keys(levels) as Level[];
+const primaryLevel = { province: 'Provincie', subprovince: 'Subprovincie', area: 'Oblast', term: 'Pojem' };
+const dataSource = 'https://geoportal.gov.cz/php/micka/record/basic/F2A91622-4AF9-41E7-B5DE-E4C2A0905C54';
+const settingsKey = 'geofind.settings.v1';
+
+interface Settings {
+  mode: Mode;
+  level: Level;
+  branch: string;
+  length: number;
+  attempts: number;
+  retry: boolean;
+}
+
+function readSettings(): Settings {
+  const defaults: Settings = { mode: 'find', level: 'term', branch: '', length: 10, attempts: 3, retry: false };
+  try {
+    const value = JSON.parse(localStorage.getItem(settingsKey) ?? '{}');
+    return {
+      mode: Object.hasOwn(modes, value.mode) ? value.mode : defaults.mode,
+      level: levelOrder.includes(value.level) ? value.level : defaults.level,
+      branch: unitsById.has(value.branch) ? value.branch : '',
+      length: [0, 10, 20].includes(value.length) ? value.length : defaults.length,
+      attempts: Number.isInteger(value.attempts) && value.attempts >= 1 && value.attempts <= 5 ? value.attempts : defaults.attempts,
+      retry: value.retry === true,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+const settings = readSettings();
+const stats = new Progress();
+type Screen = 'setup' | 'quiz' | 'learn' | 'results';
+let screen: Screen = 'setup';
+let map: TerrainMap | null = null;
+let mapFailed = false;
+let game: Game | null = null;
+let learned: string | null = null;
+let learnLevel = settings.level;
+let learnBranch = '';
+let learnQuery = '';
+let wrongChoice: string | undefined;
+let statsData = new Map<string, UnitProgress>();
+let statsQuery = '';
+let statsLevel: Level | '' = '';
+let advancedOpen = false;
+let timeStarted: number | null = null;
+let timeAccumulated = 0;
+
+const app = document.querySelector<HTMLDivElement>('#app')!;
+app.innerHTML = `
+  <header class="topbar">
+    <div class="topbar-inner">
+      <button type="button" class="brand" data-action="home" aria-label="GeoFind, úvodní obrazovka">
+        <img src="/geofind.svg" alt="" width="36" height="36" /> <span>GeoFind</span>
+      </button>
+      <button type="button" class="button button-quiet stats-trigger" data-action="stats">${icon('stats')} Statistiky</button>
+    </div>
+  </header>
+  <main class="main">
+    <div class="page-heading">
+      <h1>Geomorfologie Česka</h1>
+      <p>Procvičuj členění české krajiny na mapě.</p>
+    </div>
+    <div class="workspace" data-screen="setup">
+      <section class="map-card" aria-label="Mapa Česká republika">
+        <div class="map-shell">
+          <div id="map-canvas"><p class="map-loading" role="status">Načítám mapu…</p></div>
+          <div class="map-caption" id="map-caption">${icon('map')} <span>Česko</span></div>
+          <div class="map-tools" aria-label="Přiblížení mapy">
+            <button class="map-tool" type="button" data-action="zoom-in" aria-label="Přiblížit" title="Přiblížit">${icon('plus')}</button>
+            <button class="map-tool" type="button" data-action="zoom-out" aria-label="Oddálit" title="Oddálit">${icon('minus')}</button>
+            <button class="map-tool" type="button" data-action="zoom-reset" aria-label="Zobrazit celé Česko" title="Zobrazit celé Česko">${icon('reset')}</button>
+          </div>
+          <div class="map-corner"><span class="compass" aria-hidden="true"><i></i>S</span>
+            <a href="${dataSource}" target="_blank" rel="noopener" class="attribution">AOPK ČR · CC BY 4.0</a>
+          </div>
+        </div>
+        <div id="map-footer" class="map-footer"></div>
+      </section>
+      <aside id="panel" class="panel" aria-label="Ovládání GeoFind"></aside>
+    </div>
+  </main>
+  <dialog id="stats" aria-labelledby="stats-title">
+    <div class="dialog-heading">
+      <div><h2 id="stats-title">Statistiky</h2><p>Pokrok v tomto prohlížeči</p></div>
+      <button type="button" class="icon-button" data-action="close-stats" aria-label="Zavřít statistiky">${icon('close')}</button>
+    </div>
+    <div id="stats-overview" class="stats-overview"></div>
+    <div class="stats-filters">
+      <label class="search-field">${icon('search')}<input id="stats-search" type="search" placeholder="Najít pojem…" aria-label="Vyhledat ve statistikách" /></label>
+      <label class="select-field"><select id="stats-level" aria-label="Úroveň ve statistikách"><option value="">Všechny úrovně</option>${levelOrder.map(level => `<option value="${level}">${levels[level]}</option>`).join('')}</select>${icon('chevron')}</label>
+    </div>
+    <div id="stats-rows" class="stats-table"></div>
+    <details id="reset-stats" class="reset-stats"><summary>Vymazat statistiky</summary><p>Počty zobrazení, výsledky i časy se vynulují.</p><button class="button button-danger" type="button" data-action="reset-stats">Potvrdit vymazání</button></details>
+  </dialog>`;
+
+const panel = document.querySelector<HTMLElement>('#panel')!;
+const workspace = document.querySelector<HTMLElement>('.workspace')!;
+const dialog = document.querySelector<HTMLDialogElement>('#stats')!;
+const mapCanvas = document.querySelector<HTMLElement>('#map-canvas')!;
+const mapFooter = document.querySelector<HTMLElement>('#map-footer')!;
+
+const escape = (value: string) => value.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
+const itemsAt = (level: Level, branch = '') => units.filter(unit => unit.level === level && inBranch(unit, branch));
+const timeLabel = (ms: number) => {
+  const seconds = Math.floor(ms / 1000);
+  return seconds >= 60 ? `${Math.floor(seconds / 60)} min ${seconds % 60} s` : `${seconds} s`;
+};
+const clockLabel = (ms: number) => {
+  const seconds = Math.floor(ms / 1000);
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+};
+const average = (ms: number, count: number) => count ? `${(ms / 1000 / count).toLocaleString('cs', { maximumFractionDigits: 1 })} s` : '—';
+const sorted = (items: Unit[]) => [...items].sort((a, b) => a.name.localeCompare(b.name, 'cs'));
+
+function rememberSettings() {
+  try { localStorage.setItem(settingsKey, JSON.stringify(settings)); } catch { /* Settings are still available in this tab. */ }
+}
+
+function branchSelect(level: Level, selected: string, id: string) {
+  const target = itemsAt(level);
+  const branches = units.filter(unit => unit.level !== level && target.some(item => inBranch(item, unit.id)));
+  if (!branches.length) return '';
+  return `<label class="field branch-field"><span>Větev</span><span class="select-field">
+    <select id="${id}"><option value="">Celé Česko</option>${branches.map(branch =>
+      `<option value="${branch.id}" ${branch.id === selected ? 'selected' : ''}>${escape(branch.name)}</option>`).join('')}
+    </select>${icon('chevron')}</span></label>`;
+}
+
+function levelButtons(selected: Level, action: string) {
+  return `<div class="level-buttons" aria-label="Úroveň členění">${levelOrder.map(level =>
+    `<button type="button" data-action="${action}" data-value="${level}" aria-pressed="${selected === level}">${levels[level]}</button>`).join('')}</div>`;
+}
+
+function renderSetup() {
+  const available = itemsAt(settings.level, settings.branch).length;
+  const count = settings.length ? Math.min(settings.length, available) : available;
+  return `<div class="panel-body setup-panel">
+    <h2>Vyber režim</h2>
+    <div class="mode-buttons">${(Object.keys(modes) as Mode[]).map(mode => {
+      const item = modes[mode];
+      return `<button class="mode-button" aria-pressed="${settings.mode === mode}" type="button" data-action="mode" data-value="${mode}">
+        <span class="mode-icon">${icon(item.icon)}</span><span class="mode-copy"><strong>${item.label}</strong><small>${item.description}</small></span><span class="mode-indicator" aria-hidden="true"></span></button>`;
+    }).join('')}</div>
+    <div class="setup-options">
+      <p class="field-label">Úroveň členění</p>
+      ${levelButtons(settings.level, 'quiz-level')}
+      ${branchSelect(settings.level, settings.branch, 'quiz-branch')}
+    </div>
+    <details class="round-settings" id="round-settings" ${advancedOpen ? 'open' : ''}>
+      <summary>${icon('settings')} <span>Nastavení kola</span> ${icon('chevron')}</summary>
+      <div class="round-fields">
+        <label class="field"><span>Otázky v kole</span><span class="select-field"><select id="round-length">
+          ${[[10, '10 otázek'], [20, '20 otázek'], [0, 'Všechny']].map(([value, name]) => `<option value="${value}" ${value === settings.length ? 'selected' : ''}>${name}</option>`).join('')}
+        </select>${icon('chevron')}</span></label>
+        ${settings.mode === 'find' ? `<label class="field"><span>Pokusy na otázku</span><span class="select-field"><select id="round-attempts">
+          ${[1, 2, 3, 4, 5].map(num => `<option value="${num}" ${num === settings.attempts ? 'selected' : ''}>${num}</option>`).join('')}
+        </select>${icon('chevron')}</span></label>` : ''}
+        <label class="check-field"><input type="checkbox" id="round-retry" ${settings.retry ? 'checked' : ''} /> Na konci zopakovat chyby</label>
+      </div>
+    </details>
+    <button type="button" class="button button-primary start-button" data-action="start" ${!map || !count ? 'disabled' : ''}>${icon(settings.mode === 'learn' ? 'book' : 'play')}
+      ${settings.mode === 'learn' ? 'Otevřít učení' : 'Spustit kvíz'}${settings.mode === 'learn' ? '' : `<span class="button-count">${count} ot.</span>`}</button>
+  </div>`;
+}
+
+function renderQuiz() {
+  const session = game!;
+  const current = unitsById.get(session.current)!;
+  const result = session.result;
+  const progress = (session.number - Number(!result)) / session.total;
+  const score = (session.isRetry ? session.retries : session.main).filter(answer => answer.correct).length;
+  const missed = wrongChoice ? unitsById.get(wrongChoice) : null;
+  const prompt = session.mode === 'find' ? 'Kde leží' : 'Jak se jmenuje zvýrazněný tvar?';
+  const feedback = result ? `${icon(result.correct ? 'check' : 'pin')} <span><strong>${result.correct ? 'Správně!' : 'Správná odpověď'}</strong><br>${escape(current.name)}</span>` :
+    missed ? `${icon('close')} <span>To je ${escape(missed.name)}. Zkus jiné místo.</span>` :
+    session.mode === 'find' ? `${icon('target')} <span>Vyber tvar přímo na mapě.</span>` : '';
+  const feedbackType = result?.correct ? 'feedback-correct' : result || missed ? 'feedback-wrong' : '';
+  return `<div class="panel-top quiz-top">
+    <div class="round-top"><button type="button" class="text-button" data-action="home">Ukončit kolo</button><span class="round-tag">${session.isRetry ? 'Opravné kolo' : modes[session.mode].label}</span></div>
+    <div class="question-progress" role="progressbar" aria-label="Průběh kola" aria-valuemin="0" aria-valuenow="${session.number - Number(!result)}" aria-valuemax="${session.total}"><i style="width:${progress * 100}%"></i></div>
+    <div class="round-meta"><span>Otázka ${session.number} / ${session.total}</span><span aria-label="${score} správně">${icon('check')} ${score}</span><span aria-label="Čas na otázku">${icon('clock')} <span id="quiz-timer">${clockLabel(elapsed())}</span></span></div>
+    <div class="prompt">
+      ${session.mode === 'find' ? `<p class="field-label">${prompt}</p><h2 id="question" tabindex="-1">${escape(current.name)}?</h2>` : `<h2 id="question" tabindex="-1">${prompt}</h2>`}
+    </div>
+  </div>
+  <div class="panel-body quiz-body">
+    ${session.mode === 'identify' ? `<div class="answers" aria-label="Možnosti odpovědi">${session.options.map((id, index) => {
+      const isCorrect = result && id === current.id;
+      const isWrong = result && wrongChoice === id && !result.correct;
+      return `<button type="button" class="answer ${isCorrect ? 'answer-correct' : ''} ${isWrong ? 'answer-wrong' : ''}" data-action="answer" data-value="${id}" ${result ? 'disabled' : ''}>
+        <span class="answer-key" aria-hidden="true">${String.fromCharCode(65 + index)}</span><span>${escape(unitsById.get(id)!.name)}</span>${isCorrect ? icon('check') : isWrong ? icon('close') : ''}</button>`;
+    }).join('')}</div>` : ''}
+    <div class="feedback ${feedbackType}" role="status">${feedback}</div>
+    ${!result && session.mode === 'find' ? `<p class="attempts">Zbývá pokusů <strong>${session.attemptsLeft}</strong></p>` : ''}
+    ${result ? `<button type="button" class="button button-primary full" data-action="next">${session.number === session.total ? 'Zobrazit výsledek' : 'Další otázka'}</button>` :
+      `<button type="button" class="button button-quiet reveal" data-action="reveal">${icon('eye')} Ukázat řešení</button>`}
+  </div>`;
+}
+
+function renderResults() {
+  const session = game!;
+  const correct = session.main.filter(item => item.correct).length;
+  const total = session.main.length;
+  const duration = session.main.reduce((sum, item) => sum + item.durationMs, 0);
+  const retryCorrect = session.retries.filter(item => item.correct).length;
+  return `<div class="panel-body results-panel">
+    <div class="result-icon">${icon('trophy')}</div>
+    <h2 id="result-title" tabindex="-1">Kolo dokončeno</h2>
+    <p class="result-score">${correct}<span> / ${total}</span></p>
+    <p class="result-score-label">Správné odpovědi</p>
+    <div class="result-metrics"><div><span>Úspěšnost</span><strong>${total ? Math.round(100 * correct / total) : 0} %</strong></div>
+      <div><span>Čas odpovědí</span><strong>${timeLabel(duration)}</strong></div><div><span>Průměr na otázku</span><strong>${average(duration, total)}</strong></div></div>
+    ${session.isRetry ? `<p class="retry-result">Opravné kolo <strong>${retryCorrect} / ${session.retries.length}</strong></p>` : ''}
+    ${settings.retry && !session.isRetry && session.missed.length ? `<button type="button" class="button button-primary full" data-action="retry">${icon('replay')} Zopakovat chyby <span class="button-count">${session.missed.length}</span></button>` :
+      `<button type="button" class="button button-primary full" data-action="start">${icon('replay')} Hrát znovu</button>`}
+    <button type="button" class="button button-quiet full" data-action="home">Zpět k nastavení</button>
+  </div>`;
+}
+
+function learnItems() {
+  const needle = searchKey(learnQuery);
+  return sorted(needle ? units.filter(unit => searchKey(unit.name).includes(needle)) : itemsAt(learnLevel, learnBranch));
+}
+
+function renderLearnList() {
+  const root = document.querySelector('#learn-list');
+  if (!root) return;
+  const list = learnItems();
+  root.innerHTML = list.length ? list.map(unit => `<button type="button" class="learn-row" data-action="learn-unit" data-value="${unit.id}" aria-pressed="${unit.id === learned}">
+    <span class="swatch" style="--swatch:${unit.color}" aria-hidden="true"></span><span>${escape(unit.name)}</span>${learnQuery ? `<small>${primaryLevel[unit.level]}</small>` : ''}</button>`).join('') : '<p class="empty">Žádný pojem neodpovídá hledání.</p>';
+}
+
+function paintLearnSeen(id: string) {
+  void stats.snapshot().then(snapshot => {
+    const label = document.querySelector('#learn-seen');
+    if (label && screen === 'learn' && learned === id) label.textContent = String(snapshot.get(id)?.seen ?? 0);
+  });
+}
+
+function renderLearn() {
+  const unit = learned ? unitsById.get(learned) : undefined;
+  const children = unit ? units.filter(child => child.parentId === unit.id) : [];
+  return `<div class="panel-top learn-top"><button class="text-button" type="button" data-action="home">Zpět k nastavení</button><h2 id="learn-title" tabindex="-1">Učení</h2></div>
+    <div class="panel-body learn-body">
+      <label class="search-field">${icon('search')}<input id="learn-search" type="search" placeholder="Najít pojem…" aria-label="Vyhledat pojem" value="${escape(learnQuery)}" /></label>
+      <div class="learn-filters">${levelButtons(learnLevel, 'learn-level')}${branchSelect(learnLevel, learnBranch, 'learn-branch')}</div>
+      ${unit ? `<article class="unit-detail" style="--swatch:${unit.color}">
+        <div class="detail-top"><span>${primaryLevel[unit.level]}</span><button class="icon-button detail-close" type="button" data-action="close-unit" aria-label="Zavřít detail">${icon('close')}</button></div>
+        <h3 id="unit-name" tabindex="-1">${escape(unit.name)}</h3>
+        ${ancestors(unit).length ? `<p class="breadcrumb">${ancestors(unit).map(parent => `<button type="button" class="text-button" data-action="learn-unit" data-value="${parent.id}">${escape(parent.name)}</button>`).join('<span aria-hidden="true">/</span>')}</p>` : ''}
+        ${unit.note ? `<p class="unit-note">${escape(unit.note)}</p>` : ''}
+        ${unit.location ? `<p class="unit-location">${icon('pin')} <a href="${unit.source}" target="_blank" rel="noopener">Výchoz · ${escape(unit.location)}</a></p>` : ''}
+        <p class="detail-seen">${icon('eye')} Zobrazeno <strong id="learn-seen">…</strong></p>
+        ${children.length ? `<div class="unit-children"><p>V této jednotce</p>${children.map(child => `<button type="button" class="text-button" data-action="learn-unit" data-value="${child.id}">${escape(child.name)}</button>`).join('')}</div>` : ''}
+      </article>` : ''}
+      <div id="learn-list" class="learn-list" aria-label="Pojmy v učivu"></div>
+    </div>`;
+}
+
+function renderMap() {
+  const title = document.querySelector('#map-caption span')!;
+  const quiz = screen === 'quiz' && game;
+  title.textContent = quiz ? levels[settings.level] : screen === 'learn' ? levels[learnLevel] : 'Česko';
+  if (quiz) {
+    const answer = quiz.result ? quiz.result.correct ? 'correct' : 'wrong' : undefined;
+    const candidates = quiz.mode === 'identify' ? [quiz.current] : itemsAt(settings.level).map(unit => unit.id);
+    map?.render({ ids: candidates, view: quiz.mode, active: quiz.mode === 'identify' || quiz.result ? quiz.current : undefined, tried: quiz.wrongGuesses, answer, locked: !!quiz.result });
+    mapFooter.innerHTML = `<span>${icon(modes[quiz.mode].icon)} ${modes[quiz.mode].label}</span><span>${escape(settings.branch ? unitsById.get(settings.branch)!.name : 'Celé Česko')}</span>`;
+  } else if (screen === 'learn') {
+    const candidates = new Set(itemsAt(learnLevel, learnBranch).map(unit => unit.id));
+    if (learned) candidates.add(learned);
+    map?.render({ ids: [...candidates], view: 'learn', active: learned ?? undefined });
+    mapFooter.innerHTML = `<span>${icon('book')} Učení</span><span>${learnItems().length} položek</span>`;
+  } else {
+    map?.render({ ids: [], view: 'atlas' });
+    mapFooter.innerHTML = `<span>${icon('layers')} Geomorfologické oblasti</span><span>${units.length} položek učiva</span>`;
+  }
+}
+
+function render() {
+  workspace.dataset.screen = screen;
+  document.body.dataset.screen = screen;
+  panel.innerHTML = screen === 'setup' ? renderSetup() : screen === 'quiz' ? renderQuiz() : screen === 'learn' ? renderLearn() : renderResults();
+  const details = panel.querySelector<HTMLDetailsElement>('#round-settings');
+  details?.addEventListener('toggle', () => { advancedOpen = details.open; });
+  if (screen === 'learn') {
+    renderLearnList();
+    if (learned) paintLearnSeen(learned);
+  }
+  renderMap();
+}
+
+function focus(selector: string) {
+  document.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+}
+
+function startOfScreen() {
+  if (matchMedia('(max-width: 830px)').matches) window.scrollTo(0, 0);
+}
+
+function elapsed() {
+  return timeAccumulated + (timeStarted === null ? 0 : performance.now() - timeStarted);
+}
+
+function syncClock() {
+  const run = screen === 'quiz' && game && !game.result && !dialog.open && !document.hidden;
+  if (run && timeStarted === null) timeStarted = performance.now();
+  if (!run && timeStarted !== null) {
+    timeAccumulated += performance.now() - timeStarted;
+    timeStarted = null;
+  }
+}
+
+function newQuestion() {
+  timeStarted = null;
+  timeAccumulated = 0;
+  wrongChoice = undefined;
+  stats.seen(game!.current);
+  syncClock();
+  render();
+  if (game!.mode === 'identify') map?.focus(game!.current);
+  else map?.reset();
+  startOfScreen();
+  focus('#question');
+}
+
+function showLearn() {
+  if (!map) return;
+  screen = 'learn';
+  learnLevel = settings.level;
+  learnBranch = settings.branch;
+  learned = null;
+  learnQuery = '';
+  syncClock();
+  render();
+  map.reset();
+  startOfScreen();
+  focus('#learn-title');
+}
+
+function start() {
+  if (!map) return;
+  if (settings.mode === 'learn') { showLearn(); return; }
+  const pool = itemsAt(settings.level, settings.branch);
+  if (!pool.length) return;
+  game = new Game(settings.mode, itemsAt(settings.level).map(unit => unit.id), pool.map(unit => unit.id), settings.length, settings.attempts);
+  screen = 'quiz';
+  newQuestion();
+}
+
+function finishAnswer(outcome: Outcome) {
+  syncClock();
+  if (!game!.isRetry) stats.record(outcome);
+  render();
+  if (!outcome.correct || game!.mode === 'identify') map?.focus(outcome.id);
+  focus('[data-action="next"]');
+}
+
+function answer(id: string) {
+  if (!game || screen !== 'quiz') return;
+  const outcome = game.answer(id, elapsed());
+  if (!outcome) return;
+  wrongChoice = outcome === 'wrong-attempt' || !outcome.correct ? id : undefined;
+  if (outcome === 'wrong-attempt') render();
+  else finishAnswer(outcome);
+}
+
+function showResults() {
+  screen = 'results';
+  syncClock();
+  render();
+  map?.reset();
+  startOfScreen();
+  focus('#result-title');
+}
+
+function openUnit(id: string) {
+  const unit = unitsById.get(id);
+  if (learned === id || !unit) return;
+  learned = id;
+  if (unit.level !== learnLevel || !inBranch(unit, learnBranch)) {
+    learnLevel = unit.level;
+    learnBranch = '';
+  }
+  stats.seen(id);
+  render();
+  map?.focus(id);
+  if (matchMedia('(max-width: 830px)').matches) mapCanvas.scrollIntoView({ block: 'start' });
+  focus('#unit-name');
+}
+
+function renderStatsRows() {
+  const root = document.querySelector('#stats-rows')!;
+  const needle = searchKey(statsQuery);
+  const list = sorted(units.filter(unit => (!statsLevel || statsLevel === unit.level) && searchKey(unit.name).includes(needle)));
+  root.innerHTML = list.length ? `<table><thead><tr><th scope="col">Položka</th><th scope="col">Zobrazeno</th><th scope="col">Správně</th><th scope="col">Chybně</th></tr></thead><tbody>
+    ${list.map(unit => {
+      const item = statsData.get(unit.id) ?? emptyProgress(unit.id);
+      return `<tr><th scope="row"><span class="swatch" style="--swatch:${unit.color}" aria-hidden="true"></span><span>${escape(unit.name)}<small>${primaryLevel[unit.level]}</small></span></th><td>${item.seen}</td><td>${item.correct}</td><td>${item.wrong}</td></tr>`;
+    }).join('')}
+  </tbody></table>` : '<p class="empty">Žádná odpovídající položka.</p>';
+}
+
+async function paintStats() {
+  statsData = await stats.snapshot();
+  if (!dialog.open) return;
+  const total = [...statsData.values()].reduce((sum, row) => ({ correct: sum.correct + row.correct, wrong: sum.wrong + row.wrong, duration: sum.duration + row.durationMs }), { correct: 0, wrong: 0, duration: 0 });
+  const answered = total.correct + total.wrong;
+  const fields = [
+    ['Zodpovězeno', answered], ['Správně', total.correct], ['Chybně', total.wrong],
+    ['Úspěšnost', answered ? `${Math.round(total.correct / answered * 100)} %` : '—'],
+    ['Čas odpovědí', timeLabel(total.duration)], ['Průměr na otázku', average(total.duration, answered)],
+  ];
+  document.querySelector('#stats-overview')!.innerHTML = `${fields.map(([label, value]) => `<div class="metric"><span>${label}</span><strong>${value}</strong></div>`).join('')}
+    ${stats.unavailable ? '<p class="storage-note">Prohlížeč blokuje ukládání. Statistiky jsou dostupné v této kartě.</p>' : ''}`;
+  renderStatsRows();
+}
+
+function showStats() {
+  if (dialog.open) return;
+  dialog.showModal();
+  syncClock();
+  void paintStats();
+}
+
+app.addEventListener('click', event => {
+  const button = (event.target as Element).closest<HTMLButtonElement>('button[data-action]');
+  if (!button || button.disabled) return;
+  const { action, value = '' } = button.dataset;
+  switch (action) {
+    case 'home':
+      screen = 'setup';
+      syncClock();
+      game = null;
+      render();
+      map?.reset();
+      startOfScreen();
+      focus('[data-action="start"]');
+      break;
+    case 'stats': showStats(); break;
+    case 'close-stats': dialog.close(); break;
+    case 'reset-stats':
+      void stats.reset().then(() => {
+        document.querySelector<HTMLDetailsElement>('#reset-stats')!.open = false;
+        void paintStats();
+        focus('[data-action="close-stats"]');
+      });
+      break;
+    case 'zoom-in': map?.scale(1.5); break;
+    case 'zoom-out': map?.scale(1 / 1.5); break;
+    case 'zoom-reset': map?.reset(); break;
+    case 'reload-map': void loadMap(); break;
+    case 'mode':
+      settings.mode = value as Mode;
+      rememberSettings();
+      if (settings.mode === 'learn' && map) showLearn();
+      else { render(); focus(`[data-action="mode"][data-value="${value}"]`); }
+      break;
+    case 'quiz-level':
+      settings.level = value as Level;
+      settings.branch = '';
+      rememberSettings();
+      render();
+      focus(`[data-action="quiz-level"][data-value="${value}"]`);
+      break;
+    case 'start': start(); break;
+    case 'answer': answer(value); break;
+    case 'reveal': {
+      const result = game?.reveal(elapsed());
+      if (result) finishAnswer(result);
+      break;
+    }
+    case 'next':
+      if (game?.next()) newQuestion();
+      else if (game?.complete) showResults();
+      break;
+    case 'retry':
+      if (game?.startRetry()) { screen = 'quiz'; newQuestion(); }
+      break;
+    case 'learn-level':
+      learnLevel = value as Level;
+      learnQuery = '';
+      learnBranch = '';
+      learned = null;
+      render();
+      map?.reset();
+      focus(`[data-action="learn-level"][data-value="${value}"]`);
+      break;
+    case 'learn-unit': openUnit(value); break;
+    case 'close-unit':
+      learned = null;
+      render();
+      map?.reset();
+      focus('#learn-search');
+      break;
+  }
+});
+
+app.addEventListener('change', event => {
+  const input = event.target as HTMLInputElement | HTMLSelectElement;
+  switch (input.id) {
+    case 'quiz-branch': settings.branch = input.value; break;
+    case 'round-length': settings.length = Number(input.value); break;
+    case 'round-attempts': settings.attempts = Number(input.value); break;
+    case 'round-retry': settings.retry = (input as HTMLInputElement).checked; break;
+    case 'learn-branch':
+      learnBranch = input.value;
+      learnQuery = '';
+      learned = null;
+      render();
+      map?.reset();
+      focus('#learn-branch');
+      return;
+    case 'stats-level': statsLevel = input.value as Level | ''; renderStatsRows(); return;
+    default: return;
+  }
+  rememberSettings();
+  render();
+  focus(`#${input.id}`);
+});
+
+app.addEventListener('input', event => {
+  const input = event.target as HTMLInputElement;
+  if (input.id === 'learn-search') { learnQuery = input.value; renderLearnList(); renderMap(); }
+  if (input.id === 'stats-search') { statsQuery = input.value; renderStatsRows(); }
+});
+
+dialog.addEventListener('close', syncClock);
+document.addEventListener('visibilitychange', syncClock);
+document.addEventListener('keydown', event => {
+  if (screen !== 'quiz' || dialog.open || game?.mode !== 'identify' || game.result) return;
+  const index = ['a', 'b', 'c', 'd'].indexOf(event.key.toLowerCase());
+  if (index >= 0 && game.options[index] && !event.altKey && !event.ctrlKey && !event.metaKey) answer(game.options[index]);
+});
+window.setInterval(() => {
+  const timer = document.querySelector('#quiz-timer');
+  if (timer) timer.textContent = clockLabel(elapsed());
+}, 300);
+
+async function loadMap() {
+  if (mapFailed) mapCanvas.innerHTML = '<p class="map-loading" role="status">Načítám mapu…</p>';
+  try {
+    const response = await fetch(mapUrl);
+    if (!response.ok) throw new Error(`Map request failed: ${response.status}`);
+    const data: MapData = await response.json();
+    map = new TerrainMap(mapCanvas, data, id => { if (screen === 'learn') openUnit(id); else answer(id); });
+    mapFailed = false;
+    render();
+  } catch {
+    mapFailed = true;
+    mapCanvas.innerHTML = '<div class="map-loading" role="status"><p>Mapu se nepodařilo načíst.</p><button type="button" class="button button-quiet" data-action="reload-map">Načíst znovu</button></div>';
+  }
+}
+
+if (!itemsAt(settings.level, settings.branch).length) settings.branch = '';
+render();
+void loadMap();

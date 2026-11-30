@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.vercel/
+.geo-deps/
+__pycache__/
+playwright-report/
+test-results/
