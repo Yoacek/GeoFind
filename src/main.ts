@@ -39,13 +39,14 @@ interface Settings {
   cityNames: boolean;
   autoAdvance: boolean;
   advanceDelay: number;
+  centerFind: boolean;
 }
 
 function readSettings(): Settings {
   const defaults: Settings = {
     mode: 'find', level: 'term', selectedIds: null, length: 10, attempts: 3,
     retry: false, roundOnly: false, roundOptionsOnly: false, newQuestionsEachRound: true, questionOrder: 'random', cityNames: true,
-    autoAdvance: true, advanceDelay: 1500,
+    autoAdvance: true, advanceDelay: 1500, centerFind: false,
   };
   try {
     const value = JSON.parse(localStorage.getItem(settingsKey) ?? '{}');
@@ -64,6 +65,7 @@ function readSettings(): Settings {
       questionOrder: Object.hasOwn(questionOrders, value.questionOrder) ? value.questionOrder : defaults.questionOrder,
       cityNames: value.cityNames !== false,
       autoAdvance: value.autoAdvance !== false,
+      centerFind: value.centerFind === true,
       advanceDelay: Number.isInteger(value.advanceDelay) && value.advanceDelay >= 0 && value.advanceDelay <= 3000 && value.advanceDelay % 100 === 0
         ? value.advanceDelay : defaults.advanceDelay,
     };
@@ -161,6 +163,9 @@ app.innerHTML = `
         <input type="range" id="advance-delay" min="0" max="3" step="0.1" value="${settings.advanceDelay / 1000}"
           aria-valuetext="${delayLabel()}" ${settings.autoAdvance ? '' : 'disabled'}>
       </div>
+      <label class="advance-toggle find-center-toggle"><span>Vycentrovat mapu mezi otázkami v Najdi na mapě</span>
+        <input type="checkbox" role="switch" id="center-find" ${settings.centerFind ? 'checked' : ''}>
+      </label>
     </div>
   </dialog>`;
 
@@ -478,7 +483,10 @@ function tickAdvance(now: number) {
     advanceQuestion();
     return;
   }
-  if (settings.advanceDelay >= 1000) panel.style.setProperty('--advance-progress', String(elapsed / settings.advanceDelay));
+  if (settings.advanceDelay >= 1000) {
+    const fillDuration = settings.advanceDelay - 200;
+    panel.style.setProperty('--advance-progress', String(Math.min(1, elapsed / fillDuration)));
+  }
   feedbackFrame = requestAnimationFrame(tickAdvance);
 }
 
@@ -494,7 +502,7 @@ function syncQuizTimers() {
   syncAdvance();
 }
 
-function newQuestion() {
+function newQuestion(firstInRound = false) {
   timeStarted = null;
   timeAccumulated = 0;
   wrongChoice = undefined;
@@ -502,7 +510,7 @@ function newQuestion() {
   syncClock();
   render();
   if (game!.mode === 'identify') map?.showQuestion(game!.current);
-  else map?.reset();
+  else map?.prepareFindQuestion(firstInRound || settings.centerFind);
   startOfScreen();
   focus('#question');
 }
@@ -556,14 +564,14 @@ async function start() {
     for (const id of game.roundIds) usedQuestions.add(id);
   }
   screen = 'quiz';
-  newQuestion();
+  newQuestion(true);
 }
 
 function finishAnswer(outcome: Outcome) {
   syncClock();
   stats.record(outcome, quizAppearance, game!.isRetry);
   render();
-  if (!outcome.correct && game!.mode === 'find') map?.focus(outcome.id);
+  if (!outcome.correct && game!.mode === 'find') map?.showQuestion(outcome.id);
   focus('[data-action="next"]');
   syncAdvance();
 }
@@ -755,6 +763,10 @@ app.addEventListener('change', event => {
       delayInput.disabled = !settings.autoAdvance;
       rememberSettings();
       syncAdvance();
+      return;
+    case 'center-find':
+      settings.centerFind = (input as HTMLInputElement).checked;
+      rememberSettings();
       return;
     case 'round-length': settings.length = Number(input.value); break;
     case 'question-order': settings.questionOrder = input.value as QuestionOrder; break;

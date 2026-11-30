@@ -180,7 +180,7 @@ export class TerrainMap {
     this.projection.fitExtent([[frame.left, frame.top], [frame.right, frame.bottom]], this.data.outline);
     this.drawLand();
     this.drawChoices();
-    if (sameViewport && this.state.view === 'identify') {
+    if (sameViewport && (this.state.view === 'identify' || this.state.view === 'find')) {
       // Keep the current map position when feedback changes the height of the quiz panel.
       const scale = this.transform.k * previousScale / this.projection.scale();
       const [originX, originY] = this.transform.apply(previousOrigin);
@@ -388,6 +388,12 @@ export class TerrainMap {
   showQuestion(id: string) {
     this.refreshLayout();
     this.focus(id, true);
+  }
+
+  prepareFindQuestion(center: boolean) {
+    this.refreshLayout();
+    if (center) this.reset();
+    else this.selection.interrupt();
   }
 
   focus(id: string, animate = false) {

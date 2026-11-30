@@ -337,6 +337,7 @@ dialog::backdrop { background: #07100bc8; }
 .advance-toggle input::before { content: ''; position: absolute; top: 3px; left: 3px; width: 17px; height: 17px; border-radius: 50%; background: var(--muted); }
 .advance-toggle input:checked { background: var(--accent); border-color: var(--accent); }
 .advance-toggle input:checked::before { left: 22px; background: var(--ink); }
+.find-center-toggle { border-top: 1px solid var(--line); padding-top: 12px; }
 .advance-delay { border-top: 1px solid var(--line); padding-top: 12px; }
 .advance-delay > div { display: flex; justify-content: space-between; gap: 8px; }
 .advance-delay output { color: var(--accent); font-variant-numeric: tabular-nums; white-space: nowrap; }
