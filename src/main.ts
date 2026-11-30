@@ -6,7 +6,7 @@ import { Game, type Mode, type Outcome } from './game';
 import { icon } from './icons';
 import { TerrainMap, type MapData } from './map';
 import mapUrl from './data/map.json?url';
-import { emptyProgress, Progress, quizPerformance, type UnitProgress } from './progress';
+import { emptyProgress, Progress, quizPerformance, recentQuizLimit, type UnitProgress } from './progress';
 
 const modes = {
   find: { label: 'Najdi na mapě', description: 'Vyber správné místo podle názvu' },
@@ -18,6 +18,12 @@ const levelOrder = Object.keys(levels) as Level[];
 const primaryLevel = { province: 'Provincie', subprovince: 'Subprovincie', area: 'Oblast', term: 'Pojem' };
 const dataSource = 'https://geoportal.gov.cz/php/micka/record/basic/F2A91622-4AF9-41E7-B5DE-E4C2A0905C54';
 const settingsKey = 'geofind.settings.v1';
+const questionOrders = {
+  random: 'Náhodně',
+  hard: 'Nejtěžší první',
+  unseen: 'Nejméně procvičené první',
+};
+type QuestionOrder = keyof typeof questionOrders;
 
 interface Settings {
   mode: Mode;
@@ -29,13 +35,14 @@ interface Settings {
   roundOnly: boolean;
   roundOptionsOnly: boolean;
   newQuestionsEachRound: boolean;
+  questionOrder: QuestionOrder;
   cityNames: boolean;
 }
 
 function readSettings(): Settings {
   const defaults: Settings = {
     mode: 'find', level: 'term', selectedIds: null, length: 10, attempts: 3,
-    retry: false, roundOnly: false, roundOptionsOnly: false, newQuestionsEachRound: true, cityNames: true,
+    retry: false, roundOnly: false, roundOptionsOnly: false, newQuestionsEachRound: true, questionOrder: 'random', cityNames: true,
   };
   try {
     const value = JSON.parse(localStorage.getItem(settingsKey) ?? '{}');
@@ -51,6 +58,7 @@ function readSettings(): Settings {
       roundOnly: value.roundOnly === true,
       roundOptionsOnly: value.roundOptionsOnly === true,
       newQuestionsEachRound: value.newQuestionsEachRound !== false,
+      questionOrder: Object.hasOwn(questionOrders, value.questionOrder) ? value.questionOrder : defaults.questionOrder,
       cityNames: value.cityNames !== false,
     };
   } catch {
@@ -65,6 +73,7 @@ let screen: Screen = 'setup';
 let map: TerrainMap | null = null;
 let mapFailed = false;
 let game: Game | null = null;
+let starting = false;
 const usedQuestions = new Set<string>();
 let learned: string | null = null;
 let learnLevel = settings.level;
@@ -217,6 +226,9 @@ function renderSetup() {
         <label class="check-field"><input type="checkbox" id="round-only" ${settings.roundOnly ? 'checked' : ''} /> Na mapě jen položky z tohoto kola</label>
         ${settings.mode === 'identify' && settings.roundOnly ? `<label class="check-field round-subsetting"><input type="checkbox" id="round-options-only" ${settings.roundOptionsOnly ? 'checked' : ''} /> Také v možnostech odpovědí</label>` : ''}
         ${settings.mode !== 'learn' ? `<label class="check-field"><input type="checkbox" id="new-questions" ${settings.newQuestionsEachRound ? 'checked' : ''} /> Každé kolo nové pojmy</label>` : ''}
+        ${settings.mode !== 'learn' ? `<label class="field question-order"><span>Pořadí otázek</span><span class="select-field"><select id="question-order">
+          ${Object.entries(questionOrders).map(([value, label]) => `<option value="${value}" ${value === settings.questionOrder ? 'selected' : ''}>${label}</option>`).join('')}
+        </select>${icon('chevron')}</span></label>` : ''}
         <label class="check-field"><input type="checkbox" id="round-retry" ${settings.retry ? 'checked' : ''} /> Na konci zopakovat chyby</label>
       </div>
     </details>
@@ -300,7 +312,7 @@ function learnProgressDetails(id: string) {
   const item = statsData.get(id) ?? emptyProgress(id);
   const quiz = quizPerformance(item);
   return `${icon('eye')} <span>Zobrazeno <strong id="learn-seen">${item.seen}</strong> · v kvízech <strong>${quiz.seen}</strong><br>
-    Úspěšnost <strong>${accuracyLabel(quiz.accuracy)}</strong> (poslední 4: <strong>${accuracyLabel(quiz.recentAccuracy)}</strong>)</span>`;
+    Úspěšnost <strong>${accuracyLabel(quiz.accuracy)}</strong> (posledních ${recentQuizLimit}: <strong>${accuracyLabel(quiz.recentAccuracy)}</strong>)</span>`;
 }
 
 function paintLearnProgress() {
@@ -324,7 +336,7 @@ function renderLearn() {
       <label class="search-field">${icon('search')}<input id="learn-search" type="search" placeholder="Najít pojem…" aria-label="Vyhledat pojem" value="${escape(learnQuery)}" /></label>
       <div class="learn-filters">${levelButtons(learnLevel, 'learn-level')}${branchSelect(learnLevel, learnSelection, 'learn-branch')}</div>
       <button type="button" class="button button-quiet learn-map-mode" data-action="learn-performance" aria-pressed="${learnPerformanceMap}">${icon('layers')} Mapa úspěšnosti</button>
-      ${learnPerformanceMap ? `<div class="performance-legend"><p>Poslední 4 výskyty v kvízech</p>
+      ${learnPerformanceMap ? `<div class="performance-legend"><p>Posledních ${recentQuizLimit} výskytů v kvízech</p>
         <p class="performance-scale"><span>0 %</span><i aria-hidden="true"></i><span>100 %</span>
           <span class="performance-empty"><span aria-hidden="true"></span> Bez odpovědi</span></p></div>` : ''}
       ${unit ? `<article class="unit-detail" style="--swatch:${unit.color}">
@@ -426,15 +438,31 @@ function canStartRound(pool: readonly Unit[]) {
   return pool.some(unit => !settings.newQuestionsEachRound || !usedQuestions.has(unit.id));
 }
 
-function start() {
-  if (!map) return;
+async function start() {
+  if (!map || starting) return;
   if (settings.mode === 'learn') { showLearn(); return; }
+  let priority: ((id: string) => number) | undefined;
+  const order = settings.questionOrder;
+  if (order !== 'random') {
+    const originalScreen = screen;
+    const originalGame = game;
+    starting = true;
+    const snapshot = await stats.snapshot().finally(() => { starting = false; });
+    if (screen !== originalScreen || game !== originalGame || settings.questionOrder !== order) return;
+    const ranks = new Map<string, number>();
+    for (const [id, item] of snapshot) {
+      const quiz = quizPerformance(item);
+      ranks.set(id, order === 'unseen' ? quiz.seen : quiz.recentAccuracy ?? quiz.accuracy ?? 101);
+    }
+    priority = id => ranks.get(id) ?? (order === 'unseen' ? 0 : 101);
+  }
   if (screen === 'setup') usedQuestions.clear();
   const pool = itemsAt(settings.level, settings.selectedIds);
   if (!canStartRound(pool)) return;
   game = new Game(settings.mode, itemsAt(settings.level).map(unit => unit.id), pool.map(unit => unit.id), settings.length, settings.attempts, {
     roundOptionsOnly: settings.roundOnly && settings.roundOptionsOnly,
     usedQuestions: settings.newQuestionsEachRound ? usedQuestions : undefined,
+    priority,
   });
   if (settings.newQuestionsEachRound) {
     for (const id of game.roundIds) usedQuestions.add(id);
@@ -496,7 +524,7 @@ function renderStatsRows() {
       const item = statsData.get(unit.id) ?? emptyProgress(unit.id);
       const quiz = quizPerformance(item);
       return `<tr><th scope="row"><span class="swatch" style="--swatch:${unit.color}" aria-hidden="true"></span><span>${escape(unit.name)}<small>${primaryLevel[unit.level]}</small></span></th>
-        <td>${item.seen}<small>v kvízech ${quiz.seen}</small><small>Úspěšnost ${accuracyLabel(quiz.accuracy)}<br>(poslední 4: ${accuracyLabel(quiz.recentAccuracy)})</small></td><td>${item.correct}</td><td>${item.wrong}</td></tr>`;
+        <td>${item.seen}<small>v kvízech ${quiz.seen}</small><small>Úspěšnost ${accuracyLabel(quiz.accuracy)}<br>(posledních ${recentQuizLimit}: ${accuracyLabel(quiz.recentAccuracy)})</small></td><td>${item.correct}</td><td>${item.wrong}</td></tr>`;
     }).join('')}
   </tbody></table>` : '<p class="empty">Žádná odpovídající položka.</p>';
 }
@@ -575,7 +603,7 @@ app.addEventListener('click', event => {
       break;
     case 'branches-all': updateBranches(null); break;
     case 'branches-none': updateBranches([]); break;
-    case 'start': start(); break;
+    case 'start': void start(); break;
     case 'answer': answer(value); break;
     case 'reveal': {
       const result = game?.reveal(elapsed());
@@ -631,6 +659,7 @@ app.addEventListener('change', event => {
   }
   switch (input.id) {
     case 'round-length': settings.length = Number(input.value); break;
+    case 'question-order': settings.questionOrder = input.value as QuestionOrder; break;
     case 'round-attempts': settings.attempts = Number(input.value); break;
     case 'round-retry': settings.retry = (input as HTMLInputElement).checked; break;
     case 'round-only': settings.roundOnly = (input as HTMLInputElement).checked; break;

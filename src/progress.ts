@@ -1,6 +1,8 @@
 import { openDB, type DBSchema } from 'idb';
 import type { Outcome } from './game';
 
+export const recentQuizLimit = 5;
+
 interface QuizAppearance {
   token: string;
   correct?: boolean;
@@ -72,7 +74,7 @@ export class Progress {
       return {
         ...entry,
         seen: entry.seen + 1,
-        quiz: { ...quiz, seen: quiz.seen + 1, recent: [...quiz.recent.slice(-3), { token }] },
+        quiz: { ...quiz, seen: quiz.seen + 1, recent: [...quiz.recent.slice(1 - recentQuizLimit), { token }] },
       };
     });
     return token;

@@ -323,7 +323,7 @@ export class TerrainMap {
         node.setAttribute('tabindex', focus === id ? '0' : '-1');
         node.setAttribute('role', 'button');
         const label = this.state.view === 'learn' ? unitsById.get(id)!.name : `Tvar ${index + 1}`;
-        const progress = accuracy === undefined ? 'bez odpovědí v posledních čtyřech výskytech' : `${accuracy} % za poslední čtyři výskyty`;
+        const progress = accuracy === undefined ? 'bez odpovědí v posledních pěti výskytech' : `${accuracy} % za posledních pět výskytů`;
         node.setAttribute('aria-label', performance ? `${label}, ${progress}` : label);
       } else {
         node.removeAttribute('tabindex');

@@ -92,6 +92,16 @@ test('successive quizzes use only available questions and shorten the final roun
   assert.equal(restarted.total, 2);
 });
 
+test('question priority applies before the round limit and after exclusions', () => {
+  const units = ['a', 'b', 'c', 'd'];
+  const ranks = new Map([['a', 100], ['b', 0], ['c', 25], ['d', 75]]);
+  const game = new Game('find', units, units, 2, 1, {
+    usedQuestions: new Set(['b']),
+    priority: id => ranks.get(id)!,
+  });
+  assert.deepEqual(game.roundIds, ['c', 'd']);
+});
+
 test('catalog coverage, colors, and spherical geometry', () => {
   const read = (filename: string) => JSON.parse(readFileSync(new URL(`../src/data/${filename}.json`, import.meta.url), 'utf8'));
   const catalog = read('catalog');

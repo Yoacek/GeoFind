@@ -233,6 +233,7 @@ summary { cursor: pointer; }
 .round-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 3px 0 10px; }
 .check-field { display: flex; align-items: center; gap: 8px; grid-column: 1 / -1; min-height: 44px; color: var(--light); }
 .check-field input { accent-color: var(--accent); width: 19px; height: 19px; margin: 0; }
+.question-order { grid-column: 1 / -1; }
 .round-subsetting { margin-inline-start: 27px; }
 .start-button { display: flex; width: 100%; min-height: 49px; justify-content: flex-start; }
 
